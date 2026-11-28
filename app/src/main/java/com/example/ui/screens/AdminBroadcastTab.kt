@@ -9,6 +9,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -48,11 +51,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,18 +68,26 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.remote.AdminAnnouncement
 import com.example.data.remote.AdminBroadcastRepository
+import com.example.data.remote.FirebaseAuthService
 import com.example.ui.SamAiViewModel
+import com.example.util.GoogleAuthManager
+import com.example.util.GoogleAuthResult
 import com.example.util.SecurityUtils
 import com.example.util.SmartNotificationManager
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminBroadcastTab(
     viewModel: SamAiViewModel,
     onNavigateToProfile: () -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val userProfile by viewModel.userProfile.collectAsState()
     val announcements by viewModel.adminAnnouncements.collectAsState()
     val isPublishing by viewModel.isPublishingAnnouncement.collectAsState()
     val isLoading by viewModel.isLoadingAnnouncements.collectAsState()
@@ -85,14 +98,32 @@ fun AdminBroadcastTab(
     var selectedTargetUri by remember { mutableStateOf("sam-ai://notifications") }
     var statusFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var pendingDelete by remember { mutableStateOf<AdminAnnouncement?>(null) }
+    var isSigningInFirebase by remember { mutableStateOf(false) }
 
-    val isFirebaseAdmin = remember(announcements, isPublishing) {
-        AdminBroadcastRepository.isFirebaseAdminSignedIn()
+    var firebaseAuthState by remember {
+        mutableStateOf(AdminBroadcastRepository.getFirebaseAdminAuthState())
     }
-    val currentFirebaseEmail = remember(announcements, isPublishing) {
-        AdminBroadcastRepository.getCurrentFirebaseEmail()
+
+    DisposableEffect(Unit) {
+        FirebaseAuthService.initContext(context)
+        val authInstance = try {
+            FirebaseAuth.getInstance()
+        } catch (_: Throwable) {
+            null
+        }
+        val listener = FirebaseAuth.AuthStateListener {
+            firebaseAuthState = AdminBroadcastRepository.getFirebaseAdminAuthState()
+        }
+        authInstance?.addAuthStateListener(listener)
+        firebaseAuthState = AdminBroadcastRepository.getFirebaseAdminAuthState()
+        onDispose {
+            authInstance?.removeAuthStateListener(listener)
+        }
     }
-    val isFcmSubscribed = remember {
+
+    val isFirebaseAdmin = firebaseAuthState.isReadyForCloudBroadcast
+    val currentFirebaseEmail = firebaseAuthState.email
+    val isFcmSubscribed = remember(announcements, firebaseAuthState) {
         AdminBroadcastRepository.isFcmTopicSubscribed(context)
     }
 
@@ -126,20 +157,28 @@ fun AdminBroadcastTab(
     ) {
         // 1. Statut de connexion Cloud Admin & FCM
         item {
+            val bannerContainerColor = if (isFirebaseAdmin) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.errorContainer
+            }
+            val bannerContentColor = if (isFirebaseAdmin) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onErrorContainer
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isFirebaseAdmin) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
-                    }
+                    containerColor = bannerContainerColor,
+                    contentColor = bannerContentColor
                 )
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -148,7 +187,7 @@ fun AdminBroadcastTab(
                         Icon(
                             imageVector = if (isFirebaseAdmin) Icons.Default.CheckCircle else Icons.Default.Warning,
                             contentDescription = null,
-                            tint = if (isFirebaseAdmin) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            tint = bannerContentColor
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -158,31 +197,113 @@ fun AdminBroadcastTab(
                                     "Session Google Créateur requise pour envoyer"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = bannerContentColor
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (isFirebaseAdmin) {
-                                    val topicTxt = if (isFcmSubscribed) "Topic FCM 'all_users' actif" else "Abonnement FCM prêt"
-                                    "$topicTxt • Livraison même appli fermée + synchronisation arrière-plan"
-                                } else {
-                                    val currentTxt = currentFirebaseEmail?.let { "Connecté avec : $it" } ?: "Aucun compte Google connecté dans Firebase"
-                                    "$currentTxt. Connectez-vous dans Profil avec ${SecurityUtils.PRIMARY_ADMIN_EMAIL}."
+                                text = when {
+                                    isFirebaseAdmin -> {
+                                        val topicTxt = if (isFcmSubscribed) "Topic FCM 'all_users' actif" else "Abonnement FCM prêt"
+                                        "$topicTxt • Livraison même appli fermée + synchronisation arrière-plan"
+                                    }
+                                    firebaseAuthState.isSignedIn && firebaseAuthState.isCreatorEmail && !firebaseAuthState.isVerified -> {
+                                        "Compte ${currentFirebaseEmail} connecté par email mais non vérifié dans Firebase. Connectez-vous via Google ci-dessous."
+                                    }
+                                    firebaseAuthState.isSignedIn && !firebaseAuthState.isCreatorEmail -> {
+                                        "Connecté dans Firebase avec ${currentFirebaseEmail ?: "un autre compte"}. Utilisez ${SecurityUtils.PRIMARY_ADMIN_EMAIL}."
+                                    }
+                                    userProfile.isLoggedIn && SecurityUtils.isSuperAdminEmail(userProfile.email) -> {
+                                        "Profil local actif (${userProfile.email}), mais aucune session Cloud Firebase. Validez votre compte Google ci-dessous."
+                                    }
+                                    else -> {
+                                        "Aucun compte Google connecté dans Firebase. Connectez ${SecurityUtils.PRIMARY_ADMIN_EMAIL} ci-dessous."
+                                    }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = bannerContentColor.copy(alpha = 0.9f)
                             )
                         }
                     }
 
                     if (!isFirebaseAdmin) {
+                        Button(
+                            onClick = {
+                                if (isSigningInFirebase) return@Button
+                                isSigningInFirebase = true
+                                statusFeedback = null
+                                coroutineScope.launch {
+                                    val authResult = GoogleAuthManager.launchCredentialManagerSignIn(context)
+                                    when (authResult) {
+                                        is GoogleAuthResult.Success -> {
+                                            val account = authResult.account
+                                            val (ok, msg) = viewModel.loginWithGoogle(
+                                                email = account.email,
+                                                name = account.displayName,
+                                                photoUrl = account.photoUrl,
+                                                googleSubjectId = account.googleId,
+                                                idToken = account.idToken
+                                            )
+                                            firebaseAuthState = AdminBroadcastRepository.getFirebaseAdminAuthState()
+                                            isSigningInFirebase = false
+                                            statusFeedback = if (firebaseAuthState.isReadyForCloudBroadcast) {
+                                                true to "Session Cloud Firebase activée pour ${account.email} !"
+                                            } else {
+                                                false to (if (ok) "Compte connecté (${account.email}), mais ${SecurityUtils.PRIMARY_ADMIN_EMAIL} est requis pour diffuser." else msg)
+                                            }
+                                        }
+                                        is GoogleAuthResult.Cancelled -> {
+                                            isSigningInFirebase = false
+                                        }
+                                        is GoogleAuthResult.Error -> {
+                                            isSigningInFirebase = false
+                                            statusFeedback = false to "Connexion Google Firebase impossible sur cet APK (${authResult.message}). Vérifiez que l'empreinte SHA-1 de l'APK est ajoutée dans Firebase Console et le compte Google ajouté sur le téléphone."
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !isSigningInFirebase,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = bannerContentColor,
+                                contentColor = bannerContainerColor
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("btn_connect_firebase_admin"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            if (isSigningInFirebase) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = bannerContainerColor
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Connexion Firebase...")
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Login,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Connecter Google (Firebase)", maxLines = 1, softWrap = false)
+                            }
+                        }
+
                         OutlinedButton(
                             onClick = onNavigateToProfile,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = bannerContentColor
+                            ),
+                            border = BorderStroke(1.dp, bannerContentColor.copy(alpha = 0.6f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Aller dans Profil pour connecter Google")
+                            Text("Ouvrir la page Profil", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -224,9 +345,10 @@ fun AdminBroadcastTab(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
                             "info" to "📢 Info",
@@ -236,7 +358,7 @@ fun AdminBroadcastTab(
                             FilterChip(
                                 selected = selectedCategory == key,
                                 onClick = { selectedCategory = key },
-                                label = { Text(label) }
+                                label = { Text(label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -246,9 +368,10 @@ fun AdminBroadcastTab(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
                             "sam-ai://notifications" to "Messages",
@@ -259,7 +382,7 @@ fun AdminBroadcastTab(
                             FilterChip(
                                 selected = selectedTargetUri == uri,
                                 onClick = { selectedTargetUri = uri },
-                                label = { Text(label) }
+                                label = { Text(label, maxLines = 1, softWrap = false) }
                             )
                         }
                     }

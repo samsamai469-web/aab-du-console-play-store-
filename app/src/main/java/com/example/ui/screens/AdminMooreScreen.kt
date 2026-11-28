@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,7 +32,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AdminMooreScreen(viewModel: SamAiViewModel, navController: NavController) {
     val isAdminAuth by viewModel.isAdminAuthenticated.collectAsState()
@@ -406,17 +408,24 @@ fun AdminMooreScreen(viewModel: SamAiViewModel, navController: NavController) {
                             }
 
                             // Language Filter Chips
-                            Row(
+                            FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf("Toutes", "Dioula", "Mooré").forEach { lang ->
                                     FilterChip(
                                         selected = selectedLanguageFilter == lang,
                                         onClick = { selectedLanguageFilter = lang },
-                                        label = { Text(if (lang == "Toutes") "Toutes les langues" else lang) }
+                                        label = {
+                                            Text(
+                                                text = if (lang == "Toutes") "Toutes les langues" else lang,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     )
                                 }
                             }

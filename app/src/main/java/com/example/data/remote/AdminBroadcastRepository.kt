@@ -114,22 +114,47 @@ object AdminBroadcastRepository {
         return baseline
     }
 
-    fun isFirebaseAdminSignedIn(): Boolean {
+    data class FirebaseAdminAuthState(
+        val isSignedIn: Boolean,
+        val email: String?,
+        val isCreatorEmail: Boolean,
+        val isVerified: Boolean
+    ) {
+        val isReadyForCloudBroadcast: Boolean
+            get() = isSignedIn && isCreatorEmail && isVerified
+    }
+
+    fun getFirebaseAdminAuthState(): FirebaseAdminAuthState {
         return try {
             val user = FirebaseAuth.getInstance().currentUser
-            val email = user?.email?.trim()?.lowercase().orEmpty()
-            user != null && SecurityUtils.isSuperAdminEmail(email)
+            val email = user?.email?.trim()?.lowercase()
+            val isCreator = !email.isNullOrBlank() && SecurityUtils.isSuperAdminEmail(email)
+            val isVerified = user != null && (
+                user.isEmailVerified ||
+                    user.providerData.any { it.providerId == "google.com" }
+                )
+            FirebaseAdminAuthState(
+                isSignedIn = user != null,
+                email = user?.email,
+                isCreatorEmail = isCreator,
+                isVerified = isVerified
+            )
         } catch (_: Throwable) {
-            false
+            FirebaseAdminAuthState(
+                isSignedIn = false,
+                email = null,
+                isCreatorEmail = false,
+                isVerified = false
+            )
         }
     }
 
+    fun isFirebaseAdminSignedIn(): Boolean {
+        return getFirebaseAdminAuthState().isReadyForCloudBroadcast
+    }
+
     fun getCurrentFirebaseEmail(): String? {
-        return try {
-            FirebaseAuth.getInstance().currentUser?.email
-        } catch (_: Throwable) {
-            null
-        }
+        return getFirebaseAdminAuthState().email
     }
 
     /**
@@ -179,7 +204,17 @@ object AdminBroadcastRepository {
         if (currentUser == null || !SecurityUtils.isSuperAdminEmail(currentUser.email)) {
             return@withContext Result.failure(
                 IllegalStateException(
-                    "Connectez-vous d'abord dans Profil avec le compte Google créateur (${SecurityUtils.PRIMARY_ADMIN_EMAIL}) pour autoriser l'envoi cloud."
+                    "Aucune session Google Cloud active dans Firebase pour ${SecurityUtils.PRIMARY_ADMIN_EMAIL}. Appuyez sur « Connecter Google (Firebase) »."
+                )
+            )
+        }
+
+        val isVerified = currentUser.isEmailVerified ||
+            currentUser.providerData.any { it.providerId == "google.com" }
+        if (!isVerified) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    "Votre session Firebase (${currentUser.email}) n'est pas encore vérifiée. Connectez-vous via Google ou validez le lien reçu dans Gmail."
                 )
             )
         }

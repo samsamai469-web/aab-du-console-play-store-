@@ -215,6 +215,114 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
                 }
+                val isCreatorSession = com.example.util.SecurityUtils.isSuperAdminEmail(userProfile.email)
+                var isFirebaseAdminReady by remember(userProfile.email, userProfile.isLoggedIn) {
+                    mutableStateOf(com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn())
+                }
+                var firebaseLinkFeedback by remember { mutableStateOf<String?>(null) }
+
+                DisposableEffect(userProfile.email) {
+                    val authInstance = try {
+                        com.google.firebase.auth.FirebaseAuth.getInstance()
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener {
+                        isFirebaseAdminReady = com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                    }
+                    authInstance?.addAuthStateListener(listener)
+                    isFirebaseAdminReady = com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                    onDispose {
+                        authInstance?.removeAuthStateListener(listener)
+                    }
+                }
+
+                if (isCreatorSession && !isFirebaseAdminReady) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Session locale uniquement — Cloud Firebase non connecté",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = "Validez votre compte Google avec Firebase pour pouvoir envoyer les messages Push.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            if (firebaseLinkFeedback != null) {
+                                Text(
+                                    text = firebaseLinkFeedback ?: "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    if (isGoogleLoading) return@Button
+                                    isGoogleLoading = true
+                                    firebaseLinkFeedback = null
+                                    coroutineScope.launch {
+                                        val res = com.example.util.GoogleAuthManager.launchCredentialManagerSignIn(context)
+                                        when (res) {
+                                            is com.example.util.GoogleAuthResult.Success -> {
+                                                val (ok, msg) = viewModel.loginWithGoogle(
+                                                    email = res.account.email,
+                                                    name = res.account.displayName,
+                                                    photoUrl = res.account.photoUrl,
+                                                    googleSubjectId = res.account.googleId,
+                                                    idToken = res.account.idToken
+                                                )
+                                                isGoogleLoading = false
+                                                isFirebaseAdminReady = com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                                                if (ok && isFirebaseAdminReady) {
+                                                    Toast.makeText(context, "Session Cloud Firebase activée !", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    firebaseLinkFeedback = msg
+                                                }
+                                            }
+                                            is com.example.util.GoogleAuthResult.Cancelled -> {
+                                                isGoogleLoading = false
+                                            }
+                                            is com.example.util.GoogleAuthResult.Error -> {
+                                                isGoogleLoading = false
+                                                firebaseLinkFeedback = "Échec Google Sign-In (${res.message}). Vérifiez l'empreinte SHA-1 de l'APK dans Firebase Console."
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !isGoogleLoading,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    contentColor = MaterialTheme.colorScheme.errorContainer
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = if (isGoogleLoading) "Connexion..." else "Connecter Google (Firebase)",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
             } else {
                 // Lorsqu'une personne a ignoré la connexion à l'ouverture, elle retrouve ici l'interface "Bienvenue sur Sam AI"
                 // pour se connecter ou créer son compte à tout moment.

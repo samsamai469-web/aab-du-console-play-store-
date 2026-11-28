@@ -1257,78 +1257,81 @@ fun SamAiWelcomeAuthSection(
 
                 Spacer(modifier = Modifier.height(if (isCompact) 10.dp else 12.dp))
 
-                // Bouton "Continuer avec Google" (Ouvre le sélecteur officiel des comptes Google du téléphone)
+                // Bouton "Continuer avec Google" (Utilise d'abord CredentialManager pour obtenir un idToken Firebase officiel)
                 Surface(
                     onClick = {
                         if (isGoogleLoading) return@Surface
                         if (viewModel == null) return@Surface
                         errorMessage = null
                         resetConfirmationMessage = null
-                        try {
-                            isGoogleLoading = true
-                            val pickerIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                AccountManager.newChooseAccountIntent(
-                                    null,
-                                    null,
-                                    arrayOf("com.google"),
-                                    null,
-                                    null,
-                                    null,
-                                    null
-                                )
-                            } else {
-                                @Suppress("DEPRECATION")
-                                AccountManager.newChooseAccountIntent(
-                                    null,
-                                    null,
-                                    arrayOf("com.google"),
-                                    false,
-                                    null,
-                                    null,
-                                    null,
-                                    null
-                                )
-                            }
-                            googleAccountPickerLauncher.launch(pickerIntent)
-                        } catch (t: Throwable) {
-                            // Repli sur CredentialManager si le sélecteur système n'est pas disponible
-                            coroutineScope.launch {
-                                try {
-                                    val result = com.example.util.GoogleAuthManager.launchCredentialManagerSignIn(context)
-                                    isGoogleLoading = false
-                                    when (result) {
-                                        is com.example.util.GoogleAuthResult.Success -> {
-                                            val googleEmail = result.account.email.trim()
-                                            val validationErr = com.example.data.remote.FirebaseAuthService.validateEmailWithGoogleRules(googleEmail)
-                                            if (googleEmail.isBlank() || validationErr != null) {
-                                                errorMessage = validationErr ?: "Aucune adresse email Google valide n'a été reçue."
+                        isGoogleLoading = true
+                        coroutineScope.launch {
+                            try {
+                                val result = com.example.util.GoogleAuthManager.launchCredentialManagerSignIn(context)
+                                when (result) {
+                                    is com.example.util.GoogleAuthResult.Success -> {
+                                        val googleEmail = result.account.email.trim()
+                                        val validationErr = com.example.data.remote.FirebaseAuthService.validateEmailWithGoogleRules(googleEmail)
+                                        if (googleEmail.isBlank() || validationErr != null) {
+                                            isGoogleLoading = false
+                                            errorMessage = validationErr ?: "Aucune adresse email Google valide n'a été reçue."
+                                        } else {
+                                            val (ok, msg) = viewModel.loginWithGoogle(
+                                                email = googleEmail,
+                                                name = result.account.displayName,
+                                                photoUrl = result.account.photoUrl,
+                                                googleSubjectId = result.account.googleId,
+                                                idToken = result.account.idToken
+                                            )
+                                            isGoogleLoading = false
+                                            if (ok) {
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                onAuthSuccess()
                                             } else {
-                                                val (ok, msg) = viewModel.loginWithGoogle(
-                                                    email = googleEmail,
-                                                    name = result.account.displayName,
-                                                    photoUrl = result.account.photoUrl,
-                                                    googleSubjectId = result.account.googleId,
-                                                    idToken = result.account.idToken
-                                                )
-                                                if (ok) {
-                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                                    onAuthSuccess()
-                                                } else {
-                                                    errorMessage = msg
-                                                }
+                                                errorMessage = msg
                                             }
                                         }
-                                        is com.example.util.GoogleAuthResult.Cancelled -> {
-                                            errorMessage = null
-                                        }
-                                        is com.example.util.GoogleAuthResult.Error -> {
-                                            errorMessage = "Aucun compte Google détecté sur cet appareil. Veuillez utiliser votre adresse email ci-dessus."
+                                    }
+                                    is com.example.util.GoogleAuthResult.Cancelled -> {
+                                        isGoogleLoading = false
+                                        errorMessage = null
+                                    }
+                                    is com.example.util.GoogleAuthResult.Error -> {
+                                        // Repli sur le sélecteur système uniquement si CredentialManager échoue
+                                        try {
+                                            val pickerIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                                AccountManager.newChooseAccountIntent(
+                                                    null,
+                                                    null,
+                                                    arrayOf("com.google"),
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null
+                                                )
+                                            } else {
+                                                @Suppress("DEPRECATION")
+                                                AccountManager.newChooseAccountIntent(
+                                                    null,
+                                                    null,
+                                                    arrayOf("com.google"),
+                                                    false,
+                                                    null,
+                                                    null,
+                                                    null,
+                                                    null
+                                                )
+                                            }
+                                            googleAccountPickerLauncher.launch(pickerIntent)
+                                        } catch (_: Throwable) {
+                                            isGoogleLoading = false
+                                            errorMessage = "Impossible d'ouvrir Google Sign-In (${result.message}). Utilisez votre email ci-dessus."
                                         }
                                     }
-                                } catch (_: Throwable) {
-                                    isGoogleLoading = false
-                                    errorMessage = "Aucun compte Google détecté sur cet appareil. Veuillez utiliser votre adresse email ci-dessus."
                                 }
+                            } catch (t: Throwable) {
+                                isGoogleLoading = false
+                                errorMessage = t.localizedMessage ?: "Erreur lors de la connexion Google."
                             }
                         }
                     },

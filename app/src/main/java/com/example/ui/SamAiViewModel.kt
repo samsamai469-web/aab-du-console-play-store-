@@ -740,8 +740,10 @@ class SamAiViewModel(
                 return Pair(true, "Connexion réussie avec Google !")
             } else {
                 val errorMsg = result.exceptionOrNull()?.message ?: "Erreur d'authentification Firebase"
-                auditLog("AUTH_GOOGLE_FIREBASE_NOTICE", "WARNING", "Firebase sync notice: $errorMsg. Poursuite de la connexion avec le compte Google vérifié.")
-                // Poursuite sécurisée sans bloquer l'utilisateur : son compte Google a déjà été validé par CredentialManager
+                auditLog("AUTH_GOOGLE_FIREBASE_NOTICE", "WARNING", "Firebase sync notice: $errorMsg. Poursuite locale uniquement.")
+                if (SecurityUtils.isSuperAdminEmail(cleanEmail)) {
+                    return Pair(false, "Échec de connexion Firebase pour le créateur : $errorMsg")
+                }
             }
         }
 
@@ -783,7 +785,7 @@ class SamAiViewModel(
             role = assignedRole,
             provider = AuthProvider.GOOGLE,
             photoUrl = finalPhoto,
-            isCloudSynced = true,
+            isCloudSynced = false,
             createdAt = if (isExistingAccount) existingProfile.createdAt else System.currentTimeMillis(),
             lastLoginAt = System.currentTimeMillis()
         )
