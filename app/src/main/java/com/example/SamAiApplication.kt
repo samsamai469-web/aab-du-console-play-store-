@@ -88,19 +88,34 @@ class SamAiApplication : Application(), ImageLoaderFactory {
             try {
                 val prefs = getSharedPreferences("sam_traduction_prefs", MODE_PRIVATE)
                 val seedVersion = prefs.getInt("db_seed_version", 0)
-                val currentTargetVersion = 7
+                val currentTargetVersion = 8
 
                 if (seedVersion < currentTargetVersion) {
                     val dao = database.linguisticDao()
-                    // Prepare authoritative list in memory first (ultra fast)
-                    val combinedList = mutableListOf<com.example.data.local.LinguisticKnowledge>()
+                    val desiredByKey = LinkedHashMap<String, com.example.data.local.LinguisticKnowledge>()
+
+                    fun registerDesired(entry: com.example.data.local.LinguisticKnowledge) {
+                        val key = com.example.data.engine.DictionaryLookupEngine.normalizeEntryDedupeKey(
+                            entry.word,
+                            entry.translation,
+                            entry.language
+                        )
+                        if (key !in desiredByKey) {
+                            val resolvedPronunciation = com.example.data.engine.DictionaryLookupEngine.resolveDisplayPronunciation(
+                                entry.pronunciation,
+                                entry.word,
+                                entry.language
+                            )
+                            desiredByKey[key] = entry.copy(pronunciation = resolvedPronunciation)
+                        }
+                    }
 
                     // 1. Official Dioula Corpus & Numbers
-                    combinedList.addAll(com.example.data.local.DioulaKnowledgeData.seedDioulaDatabase())
+                    com.example.data.local.DioulaKnowledgeData.seedDioulaDatabase().forEach(::registerDesired)
 
                     // 2. Official Authoritative Reference updates for Mooré
                     DictionaryData.AUTHORITATIVE_REFERENCE_ENTRIES.forEach { ref ->
-                        combinedList.add(
+                        registerDesired(
                             com.example.data.local.LinguisticKnowledge(
                                 word = ref.moore,
                                 translation = ref.french,
@@ -118,18 +133,52 @@ class SamAiApplication : Application(), ImageLoaderFactory {
                         )
                     }
 
-                    // 3. Full dictionary Mooré entries
-                    val fullList = DictionaryData.seedDatabase()
-                    val existingKeys = combinedList.map { "${it.word.lowercase().trim()}_${it.translation.lowercase().trim()}" }.toSet()
-                    fullList.forEach { entry ->
-                        val key = "${entry.word.lowercase().trim()}_${entry.translation.lowercase().trim()}"
-                        if (key !in existingKeys) {
-                            combinedList.add(entry)
+                    // 3. Full dictionary Mooré entries (incluant DictionarySupplementData sans doublons)
+                    DictionaryData.seedDatabase().forEach(::registerDesired)
+
+                    // 4. Déduplication de la base SQLite existante + insertion uniquement des manquants
+                    val existingRows = dao.getAllKnowledgeOnce()
+                    val seenDbKeys = HashMap<String, com.example.data.local.LinguisticKnowledge>(existingRows.size)
+                    val duplicateIds = mutableListOf<Long>()
+
+                    for (row in existingRows) {
+                        val key = com.example.data.engine.DictionaryLookupEngine.normalizeEntryDedupeKey(
+                            row.word,
+                            row.translation,
+                            row.language
+                        )
+                        if (key in seenDbKeys) {
+                            duplicateIds.add(row.id)
+                        } else {
+                            seenDbKeys[key] = row
+                            val desired = desiredByKey[key]
+                            val resolvedPronunciation = com.example.data.engine.DictionaryLookupEngine.resolveDisplayPronunciation(
+                                desired?.pronunciation ?: row.pronunciation,
+                                row.word,
+                                row.language
+                            )
+                            val mergedVariants = desired?.variants?.takeIf { it.isNotBlank() } ?: row.variants
+                            if (resolvedPronunciation != row.pronunciation || mergedVariants != row.variants) {
+                                dao.updatePronunciationAndVariants(row.id, resolvedPronunciation, mergedVariants)
+                            }
                         }
                     }
 
-                    // Insert all in a single batch operation
-                    dao.insertAll(combinedList)
+                    if (duplicateIds.isNotEmpty()) {
+                        duplicateIds.chunked(400).forEach { chunk ->
+                            dao.deleteByIds(chunk)
+                        }
+                    }
+
+                    val toInsert = desiredByKey.entries
+                        .filter { (key, _) -> key !in seenDbKeys }
+                        .map { it.value }
+
+                    if (toInsert.isNotEmpty()) {
+                        toInsert.chunked(500).forEach { chunk ->
+                            dao.insertAll(chunk)
+                        }
+                    }
                     prefs.edit().putInt("db_seed_version", currentTargetVersion).apply()
                 }
             } catch (e: Throwable) {

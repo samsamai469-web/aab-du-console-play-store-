@@ -35,4 +35,30 @@ class TtsAndErrorSanitizationTest {
         val cleanedTranscript = ConversationCleaner.cleanVoiceTranscript("  bonjour comment   ça va  ", "Français")
         assertEquals("Bonjour comment ça va", cleanedTranscript)
     }
+
+    @Test
+    fun ttsManager_formatsMoorePhoneticsDeterministicallyWithoutRawOrthography() {
+        val rawCases = listOf(
+            "Foūgou" to "fougou",
+            "Kʋɩɩlgo" to "kouïlgô",
+            "Rũmga" to "roumga",
+            "Yĩngri" to "yingri",
+            "Kãnde" to "kandé",
+            "Wẽnnaam" to "ouèn-name",
+            "Woto" to "ouotô",
+            "Lay" to "laï",
+            "Bõanga" to "bon-anga",
+            "Kẽ" to "kin",
+            "Kũum" to "koum",
+            "Sũuri" to "sounri",
+            "Sɛɛlgo / zʋg-pekre" to "sèlgô / zoug pèkré"
+        )
+
+        val specialMooreChars = Regex("[ʋɩɛãẽĩõũūñɲŋɔɓɗƙƴ]")
+        for ((input, expected) in rawCases) {
+            val formatted = TtsManager.formatPhoneticGuide(input, "Mooré")
+            assertFalse("Raw Mooré character leaked for '$input': '$formatted'", specialMooreChars.containsMatchIn(formatted))
+            assertEquals("Unexpected phonetic output for '$input'", expected, formatted.lowercase())
+        }
+    }
 }

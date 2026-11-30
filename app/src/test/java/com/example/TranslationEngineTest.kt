@@ -498,4 +498,42 @@ class TranslationEngineTest {
         assertFalse(greetingDecision.isSearchNeeded)
         assertEquals(com.example.util.SearchNeedLevel.NONE, greetingDecision.level)
     }
+
+    @Test
+    fun testDictionaryHasZeroDuplicatesAndResolvesNewSupplementEntries() {
+        val fullKeys = com.example.data.local.DictionaryData.FULL_DICTIONARY.map {
+            DictionaryLookupEngine.normalizeEntryDedupeKey(it.moore, it.french, "Mooré")
+        }
+        assertEquals(
+            "DictionaryData.FULL_DICTIONARY must not contain duplicate entries",
+            fullKeys.size,
+            fullKeys.toSet().size
+        )
+
+        val unifiedKeys = DictionaryLookupEngine.unifiedDictionaryList.map {
+            DictionaryLookupEngine.normalizeEntryDedupeKey(it.word, it.french, it.language)
+        }
+        assertEquals(
+            "DictionaryLookupEngine.unifiedDictionaryList must not contain duplicate entries",
+            unifiedKeys.size,
+            unifiedKeys.toSet().size
+        )
+
+        assertEquals("Sɛɛlgo", DictionaryLookupEngine.translateDirect("Ablution", "Français", "Mooré"))
+        assertEquals("Põogre", DictionaryLookupEngine.translateDirect("Balafre", "Français", "Mooré"))
+        assertEquals("Pʋg-wʋʋgo", DictionaryLookupEngine.translateDirect("Borborygme", "Français", "Mooré"))
+        assertEquals("Seb-kãsenga", DictionaryLookupEngine.translateDirect("Bourrasque", "Français", "Mooré"))
+        assertEquals("Kũuni", DictionaryLookupEngine.translateDirect("Cadeau", "Français", "Mooré"))
+        assertEquals("Rɩ", DictionaryLookupEngine.translateDirect("Manger", "Français", "Mooré"))
+        assertEquals("Kibar-toagsda", DictionaryLookupEngine.translateDirect("Narrateur", "Français", "Mooré"))
+
+        // Reverse lookup for new supplement entries & newly merged variants
+        assertEquals("Ablution", DictionaryLookupEngine.translateDirect("Sɛɛlgo", "Mooré", "Français"))
+        assertEquals("Aider", DictionaryLookupEngine.translateDirect("Sõnge", "Mooré", "Français"))
+        assertEquals("Dieu", DictionaryLookupEngine.translateDirect("Wẽnnaam", "Mooré", "Français"))
+        assertTrue(
+            DictionaryLookupEngine.translateDirect("Vãaogo", "Mooré", "Français")
+                ?.contains("Feuille", ignoreCase = true) == true
+        )
+    }
 }

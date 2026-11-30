@@ -47,6 +47,9 @@ interface LinguisticDao {
     @Query("SELECT * FROM linguistic_knowledge ORDER BY word ASC")
     fun getAllKnowledge(): Flow<List<LinguisticKnowledge>>
 
+    @Query("SELECT * FROM linguistic_knowledge ORDER BY id ASC")
+    suspend fun getAllKnowledgeOnce(): List<LinguisticKnowledge>
+
     @Query("""
         SELECT * FROM linguistic_knowledge 
         WHERE (LOWER(word) = LOWER(:text) 
@@ -114,6 +117,12 @@ interface LinguisticDao {
 
     @Query("UPDATE linguistic_knowledge SET status = :status, dateModified = :timestamp, history = :history WHERE id = :id")
     suspend fun updateStatusWithHistory(id: Long, status: String, history: String, timestamp: Long = System.currentTimeMillis()): Int
+
+    @Query("UPDATE linguistic_knowledge SET pronunciation = :pronunciation, variants = :variants WHERE id = :id")
+    suspend fun updatePronunciationAndVariants(id: Long, pronunciation: String, variants: String): Int
+
+    @Query("DELETE FROM linguistic_knowledge WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>): Int
 
     @Query("DELETE FROM linguistic_knowledge WHERE id = :id")
     suspend fun deleteKnowledge(id: Long): Int

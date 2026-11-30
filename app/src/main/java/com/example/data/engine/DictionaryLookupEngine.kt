@@ -2825,6 +2825,41 @@ object DictionaryLookupEngine {
         )
     }
 
+    private val RAW_ORTHOGRAPHIC_CHAR_REGEX = Regex("[ʋɩɛãẽĩõũūñɲŋɔɓɗƙƴ]")
+
+    fun normalizeEntryDedupeKey(word: String, french: String, language: String): String {
+        fun clean(s: String): String = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
+            .replace('’', '\'')
+            .replace('‘', '\'')
+            .lowercase(java.util.Locale.ROOT)
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        val langKey = when {
+            language.contains("moor", ignoreCase = true) -> "mos"
+            language.contains("dioula", ignoreCase = true) || language.contains("jula", ignoreCase = true) -> "dyu"
+            language.contains("haoussa", ignoreCase = true) || language.contains("hausa", ignoreCase = true) -> "ha"
+            else -> clean(language)
+        }
+        return "${langKey}_${clean(word)}_${clean(french)}"
+    }
+
+    fun resolveDisplayPronunciation(
+        rawPronunciation: String?,
+        word: String,
+        language: String
+    ): String {
+        val cleanedRaw = rawPronunciation?.trim().orEmpty()
+        val cleanWord = word.trim()
+        val needsFormatting = cleanedRaw.isBlank() ||
+            cleanedRaw.equals(cleanWord, ignoreCase = true) ||
+            RAW_ORTHOGRAPHIC_CHAR_REGEX.containsMatchIn(cleanedRaw)
+        return if (needsFormatting) {
+            com.example.util.TtsManager.formatPhoneticGuide(cleanWord, language).ifBlank { cleanWord }
+        } else {
+            cleanedRaw
+        }
+    }
+
     /**
      * Fournit l'intégralité du lexique unifié pour l'onglet Dictionnaire (2500+ entrées).
      * Accessible instantanément sans chargement de base de données.
@@ -2835,7 +2870,7 @@ object DictionaryLookupEngine {
 
         // 1. Entrées de référence officielles prioritaires Mooré
         DictionaryData.AUTHORITATIVE_REFERENCE_ENTRIES.forEachIndexed { index, entry ->
-            val key = "${entry.moore.lowercase().trim()}_${entry.french.lowercase().trim()}"
+            val key = normalizeEntryDedupeKey(entry.moore, entry.french, "Mooré")
             if (seenPairs.add(key)) {
                 list.add(
                     UnifiedDictionaryEntry(
@@ -2844,16 +2879,16 @@ object DictionaryLookupEngine {
                         french = entry.french,
                         language = "Mooré",
                         category = entry.category.ifBlank { "Salutations et expressions" },
-                        pronunciation = entry.pronunciation.ifBlank { entry.moore },
+                        pronunciation = resolveDisplayPronunciation(entry.pronunciation, entry.moore, "Mooré"),
                         variants = entry.variants
                     )
                 )
             }
         }
 
-        // 2. Entrées Mooré complètes (1900+)
+        // 2. Entrées Mooré complètes (2000+)
         DictionaryData.FULL_DICTIONARY.forEachIndexed { index, entry ->
-            val key = "${entry.moore.lowercase().trim()}_${entry.french.lowercase().trim()}"
+            val key = normalizeEntryDedupeKey(entry.moore, entry.french, "Mooré")
             if (seenPairs.add(key)) {
                 list.add(
                     UnifiedDictionaryEntry(
@@ -2862,7 +2897,7 @@ object DictionaryLookupEngine {
                         french = entry.french,
                         language = "Mooré",
                         category = entry.category.ifBlank { "Général" },
-                        pronunciation = entry.pronunciation.ifBlank { entry.moore },
+                        pronunciation = resolveDisplayPronunciation(entry.pronunciation, entry.moore, "Mooré"),
                         variants = entry.variants
                     )
                 )
@@ -2872,33 +2907,39 @@ object DictionaryLookupEngine {
         // 3. Entrées Dioula (160+)
         try {
             DioulaKnowledgeData.seedDioulaDatabase().forEachIndexed { index, item ->
-                list.add(
-                    UnifiedDictionaryEntry(
-                        id = "dyu_$index",
-                        word = item.word,
-                        french = item.translation,
-                        language = "Dioula",
-                        category = item.category.ifBlank { "Général" },
-                        pronunciation = item.pronunciation ?: item.word,
-                        variants = item.variants ?: ""
+                val key = normalizeEntryDedupeKey(item.word, item.translation, "Dioula")
+                if (seenPairs.add(key)) {
+                    list.add(
+                        UnifiedDictionaryEntry(
+                            id = "dyu_$index",
+                            word = item.word,
+                            french = item.translation,
+                            language = "Dioula",
+                            category = item.category.ifBlank { "Général" },
+                            pronunciation = resolveDisplayPronunciation(item.pronunciation, item.word, "Dioula"),
+                            variants = item.variants ?: ""
+                        )
                     )
-                )
+                }
             }
         } catch (_: Throwable) {}
 
         // 4. Entrées Haoussa (100+)
         HausaKnowledgeData.FULL_HAUSA_DICTIONARY.forEachIndexed { index, item ->
-            list.add(
-                UnifiedDictionaryEntry(
-                    id = "ha_$index",
-                    word = item.hausa,
-                    french = item.french,
-                    language = "Haoussa",
-                    category = item.category,
-                    pronunciation = item.pronunciation,
-                    variants = item.variants
+            val key = normalizeEntryDedupeKey(item.hausa, item.french, "Haoussa")
+            if (seenPairs.add(key)) {
+                list.add(
+                    UnifiedDictionaryEntry(
+                        id = "ha_$index",
+                        word = item.hausa,
+                        french = item.french,
+                        language = "Haoussa",
+                        category = item.category,
+                        pronunciation = resolveDisplayPronunciation(item.pronunciation, item.hausa, "Haoussa"),
+                        variants = item.variants
+                    )
                 )
-            )
+            }
         }
 
         list

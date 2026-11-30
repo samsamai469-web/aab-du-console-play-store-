@@ -125,7 +125,11 @@ object SmartQuizEngine {
                     correctAnswer = correct,
                     options = allOptions,
                     explanation = "« ${item.word} » se traduit par « ${item.translation} » (${item.category}).",
-                    phonetic = item.pronunciation.ifBlank { item.word },
+                    phonetic = DictionaryLookupEngine.resolveDisplayPronunciation(
+                        item.pronunciation,
+                        item.word,
+                        item.language
+                    ),
                     type = type,
                     language = item.language,
                     category = item.category,

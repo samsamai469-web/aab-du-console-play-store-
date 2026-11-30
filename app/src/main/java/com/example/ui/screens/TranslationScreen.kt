@@ -1146,19 +1146,31 @@ fun DictionaryView(
         if (allKnowledge.isEmpty()) {
             baseList
         } else {
-            val dbConverted = allKnowledge.mapIndexed { idx, k ->
-                com.example.data.engine.UnifiedDictionaryEntry(
-                    id = "db_${k.id}_$idx",
-                    word = k.word,
-                    french = k.translation,
-                    language = k.language,
-                    category = k.category.ifBlank { "Général" },
-                    pronunciation = k.pronunciation ?: "",
-                    variants = k.variants ?: ""
-                )
+            val seenKeys = baseList.map {
+                com.example.data.engine.DictionaryLookupEngine.normalizeEntryDedupeKey(it.word, it.french, it.language)
+            }.toMutableSet()
+            val extraFromDb = mutableListOf<com.example.data.engine.UnifiedDictionaryEntry>()
+            allKnowledge.forEachIndexed { idx, k ->
+                val key = com.example.data.engine.DictionaryLookupEngine.normalizeEntryDedupeKey(k.word, k.translation, k.language)
+                if (seenKeys.add(key)) {
+                    extraFromDb.add(
+                        com.example.data.engine.UnifiedDictionaryEntry(
+                            id = "db_${k.id}_$idx",
+                            word = k.word,
+                            french = k.translation,
+                            language = k.language,
+                            category = k.category.ifBlank { "Général" },
+                            pronunciation = com.example.data.engine.DictionaryLookupEngine.resolveDisplayPronunciation(
+                                k.pronunciation,
+                                k.word,
+                                k.language
+                            ),
+                            variants = k.variants ?: ""
+                        )
+                    )
+                }
             }
-            val existingKeys = baseList.map { "${it.word.lowercase().trim()}_${it.french.lowercase().trim()}" }.toSet()
-            baseList + dbConverted.filter { "${it.word.lowercase().trim()}_${it.french.lowercase().trim()}" !in existingKeys }
+            baseList + extraFromDb
         }
     }
 
