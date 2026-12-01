@@ -221,7 +221,8 @@ object NewsRepository {
             }
             Pair(false, "Le jeton Meta n'a pas permis d'accéder à la page AIB ($cleanAib).")
         } catch (e: Exception) {
-            Pair(false, "Échec du test de connexion : ${e.localizedMessage}")
+            com.example.util.TechnicalErrorTracker.record("Actualités Meta", e, category = "Réseau")
+            Pair(false, "Connexion impossible. Vérifiez votre réseau et réessayez.")
         }
     }
 

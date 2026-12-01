@@ -129,19 +129,26 @@ class ApiKeyManager(context: Context) {
     suspend fun testApiKey(key: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanKey = key.trim().removeSurrounding("\"").removeSurrounding("'").trim()
         if (cleanKey.isBlank() || cleanKey == "MY_GEMINI_API_KEY") {
-            return@withContext Pair(false, "Veuillez saisir une clé API Gemini valide.")
+            return@withContext Pair(false, "Veuillez saisir une information valide.")
         }
         try {
             val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$cleanKey"
             val request = Request.Builder().url(url).get().build()
             val response = httpClient.newCall(request).execute()
             if (response.isSuccessful) {
-                Pair(true, "Clé API valide et fonctionnelle")
+                Pair(true, "Configuration valide et fonctionnelle")
             } else {
-                Pair(false, "Clé invalide (Code ${response.code}) : ${response.message}")
+                com.example.util.TechnicalErrorTracker.record(
+                    source = "Test configuration",
+                    httpCode = response.code,
+                    technicalDetail = "Validation échouée: HTTP ${response.code} ${response.message}",
+                    category = "Système"
+                )
+                Pair(false, "Validation impossible pour le moment.")
             }
         } catch (e: Throwable) {
-            Pair(false, "Erreur de connexion : ${e.localizedMessage ?: "Vérifiez votre réseau"}")
+            com.example.util.TechnicalErrorTracker.record("Test configuration", e)
+            Pair(false, "Connexion impossible. Vérifiez votre réseau et réessayez.")
         }
     }
 

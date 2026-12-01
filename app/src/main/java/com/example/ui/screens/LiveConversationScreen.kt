@@ -151,7 +151,6 @@ fun LiveConversationScreen(
     var showUser1LangPicker by remember { mutableStateOf(false) }
     var showUser2LangPicker by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
-    var showDebugConsole by remember { mutableStateOf(false) }
     var showPermissionSettingsDialog by remember { mutableStateOf(false) }
     var isMicPermissionPermanentlyDenied by remember { mutableStateOf(false) }
 
@@ -187,8 +186,6 @@ fun LiveConversationScreen(
     val user1SoundLevel by user1SpeechManager.soundLevel.collectAsStateWithLifecycle()
     val user2SoundLevel by user2SpeechManager.soundLevel.collectAsStateWithLifecycle()
 
-    val debugLogs by LiveTranslateLogger.logsFlow.collectAsStateWithLifecycle()
-
     // Vérification permission micro
     var hasMicPermission by remember {
         mutableStateOf(
@@ -210,7 +207,12 @@ fun LiveConversationScreen(
             }
             context.startActivity(intent)
         } catch (e: Exception) {
-            Toast.makeText(context, "Impossible d'ouvrir les paramètres : ${e.message}", Toast.LENGTH_LONG).show()
+            val safeMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                source = "Conversation en direct (Paramètres)",
+                throwable = e,
+                fallback = "Impossible d'ouvrir les paramètres de l'appareil."
+            )
+            Toast.makeText(context, safeMsg, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -414,9 +416,13 @@ fun LiveConversationScreen(
                 throw ce
             } catch (e: Exception) {
                 if (requestEpoch != conversationEpoch) return@launch
-                user1Status = "Erreur"
-                user2Status = "Erreur"
-                errorMessage = "Erreur: ${e.message}"
+                user1Status = "Prêt"
+                user2Status = "Prêt"
+                errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Conversation en direct",
+                    throwable = e,
+                    fallback = "Traduction indisponible pour le moment. Vérifiez votre connexion et réessayez."
+                )
             }
         }
     }
@@ -493,9 +499,13 @@ fun LiveConversationScreen(
                 throw ce
             } catch (e: Exception) {
                 if (requestEpoch != conversationEpoch) return@launch
-                user1Status = "Erreur"
-                user2Status = "Erreur"
-                errorMessage = "Erreur: ${e.message}"
+                user1Status = "Prêt"
+                user2Status = "Prêt"
+                errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Conversation en direct",
+                    throwable = e,
+                    fallback = "Traduction indisponible pour le moment. Vérifiez votre connexion et réessayez."
+                )
             }
         }
     }
@@ -740,8 +750,12 @@ fun LiveConversationScreen(
                     throw ce
                 } catch (e: Exception) {
                     if (requestEpoch != conversationEpoch) return@launch
-                    user2Status = "Erreur"
-                    errorMessage = e.message
+                    user2Status = "Prêt"
+                    errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Conversation en direct",
+                        throwable = e,
+                        fallback = "Traduction indisponible pour le moment. Vérifiez votre connexion et réessayez."
+                    )
                 }
             }
         } else {
@@ -801,8 +815,12 @@ fun LiveConversationScreen(
                     throw ce
                 } catch (e: Exception) {
                     if (requestEpoch != conversationEpoch) return@launch
-                    user1Status = "Erreur"
-                    errorMessage = e.message
+                    user1Status = "Prêt"
+                    errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Conversation en direct",
+                        throwable = e,
+                        fallback = "Traduction indisponible pour le moment. Vérifiez votre connexion et réessayez."
+                    )
                 }
             }
         }
@@ -955,16 +973,6 @@ fun LiveConversationScreen(
                                 },
                                 leadingIcon = {
                                     Icon(Icons.Default.Speed, contentDescription = null)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Journal diagnostic en direct") },
-                                onClick = {
-                                    showTopMenu = false
-                                    showDebugConsole = !showDebugConsole
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Terminal, contentDescription = null)
                                 }
                             )
                             DropdownMenuItem(
@@ -2157,40 +2165,6 @@ fun LiveConversationScreen(
                 }
             }
         }
-    }
-
-    // Modal Journal Diagnostic
-    if (showDebugConsole) {
-        AlertDialog(
-            onDismissRequest = { showDebugConsole = false },
-            title = { Text("Journal Diagnostic Temps Réel") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 300.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    if (debugLogs.isEmpty()) {
-                        Text("Aucun événement dans le journal.", color = Color.Gray)
-                    } else {
-                        debugLogs.takeLast(25).forEach { log ->
-                            Text(
-                                text = "[${log.timestamp}] ${log.stage.tag}: ${log.message}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                color = if (log.isError) Color.Red else Color.DarkGray,
-                                modifier = Modifier.padding(vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showDebugConsole = false }) {
-                    Text("Fermer")
-                }
-            }
-        )
     }
 
     // Modal Erreur Permission Microphone

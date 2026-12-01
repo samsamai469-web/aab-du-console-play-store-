@@ -295,7 +295,8 @@ object GoogleAuthManager {
             val act = context.findActivity()
             if (act == null) {
                 Log.w(TAG, "Contexte Activity introuvable pour CredentialManager")
-                return@withContext GoogleAuthResult.Error("Activity introuvable")
+                TechnicalErrorTracker.record("Connexion Google", technicalDetail = "Contexte Activity introuvable pour CredentialManager", category = "Connexion")
+                return@withContext GoogleAuthResult.Error("Impossible d'ouvrir la fenêtre de connexion Google pour le moment.")
             }
 
             val credentialManager = CredentialManager.create(act)
@@ -330,17 +331,29 @@ object GoogleAuthManager {
                 )
             } else {
                 Log.w(TAG, "Type d'identifiant non reconnu: ${credential.type}")
-                return@withContext GoogleAuthResult.Error("Format de compte Google non reconnu")
+                TechnicalErrorTracker.record("Connexion Google", technicalDetail = "Type d'identifiant non reconnu: ${credential.type}", category = "Connexion")
+                return@withContext GoogleAuthResult.Error("Impossible de valider ce compte Google pour le moment.")
             }
         } catch (e: GetCredentialCancellationException) {
             Log.i(TAG, "Authentification Google annulée par l'utilisateur")
             return@withContext GoogleAuthResult.Cancelled
         } catch (e: GetCredentialException) {
             Log.w(TAG, "Exception CredentialManager: ${e.type} - ${e.message}")
-            return@withContext GoogleAuthResult.Error(e.message ?: "Compte Google non détecté")
+            val userMsg = UserErrorSanitizer.sanitizeAndRecord(
+                source = "Connexion Google",
+                throwable = e,
+                rawMessage = "${e.type}: ${e.message}",
+                fallback = "Connexion Google impossible pour le moment. Vous pouvez aussi vous connecter par e-mail."
+            )
+            return@withContext GoogleAuthResult.Error(userMsg)
         } catch (t: Throwable) {
             Log.e(TAG, "Exception rattrapée lors de launchCredentialManagerSignIn", t)
-            return@withContext GoogleAuthResult.Error(t.localizedMessage ?: "Erreur d'authentification Google")
+            val userMsg = UserErrorSanitizer.sanitizeAndRecord(
+                source = "Connexion Google",
+                throwable = t,
+                fallback = "Connexion Google impossible pour le moment. Veuillez réessayer."
+            )
+            return@withContext GoogleAuthResult.Error(userMsg)
         }
     }
 }

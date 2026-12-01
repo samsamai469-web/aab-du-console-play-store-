@@ -224,7 +224,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
             val liveHeadlines = LiveNewsFeedService.getInstantCachedSummary()
             val connected = connectLiveSession(liveHeadlines)
             if (!connected && isActiveCall.get()) {
-                val reason = _lastConnectionError.value ?: "Session Google Gemini Live indisponible"
+                val reason = _lastConnectionError.value ?: "Connexion vocale momentanément indisponible."
                 notifyFallback(reason)
             }
         }
@@ -246,13 +246,23 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
         val apiKey = apiKeyManager.getActiveGeminiLiveApiKey()
         if (apiKey.isBlank()) {
             _lastConnectionIsFatal.value = true
-            _lastConnectionError.value = "Clé API Google Gemini manquante."
+            TechnicalErrorTracker.record(
+                source = "Appel vocal en direct",
+                technicalDetail = "Clé API Gemini Live manquante",
+                category = "IA & Voix"
+            )
+            _lastConnectionError.value = "Service vocal momentanément indisponible. Veuillez réessayer plus tard."
             Log.w(TAG, "Clé API Google Gemini manquante pour l'appel Live")
             return false
         }
         if (!ApiKeyManager.hasActiveInternetConnection()) {
             _lastConnectionIsFatal.value = true
-            _lastConnectionError.value = "Connexion au service d'IA impossible. Vérifiez votre réseau Internet et réessayer."
+            TechnicalErrorTracker.record(
+                source = "Appel vocal en direct",
+                technicalDetail = "Aucune connexion Internet active lors du démarrage de l'appel Live",
+                category = "Réseau"
+            )
+            _lastConnectionError.value = "Connexion Internet impossible. Vérifiez votre réseau et réessayez."
             Log.w(TAG, "Aucune connexion Internet active pour l'appel Live")
             return false
         }
@@ -319,7 +329,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
                         (e is GeminiApiHttpException && (e.httpCode == 401 || e.httpCode == 403))
                     ) {
                         _lastConnectionIsFatal.value = true
-                        _lastConnectionError.value = GeminiErrorHandler.parse(e).userFriendlyMessage
+                        _lastConnectionError.value = GeminiErrorHandler.parse(e, "Appel vocal en direct").userFriendlyMessage
                         return false
                     }
                     // Si l'échec vient du handshake/config avec Google Search, retenter sans outil sur le même modèle
@@ -330,7 +340,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
             }
         }
         if (lastError != null) {
-            val parsed = GeminiErrorHandler.parse(lastError)
+            val parsed = GeminiErrorHandler.parse(lastError, "Appel vocal en direct")
             _lastConnectionIsFatal.value = parsed.isAuthError || !ApiKeyManager.hasActiveInternetConnection()
             _lastConnectionError.value = parsed.userFriendlyMessage
         }

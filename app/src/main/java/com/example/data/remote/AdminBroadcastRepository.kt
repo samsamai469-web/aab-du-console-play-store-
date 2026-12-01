@@ -192,8 +192,10 @@ object AdminBroadcastRepository {
 
         val allowedUri = if (targetUri.startsWith("sam-ai://")) targetUri else "sam-ai://notifications"
 
-        val firestore = getFirestoreSafe(context)
-            ?: return@withContext Result.failure(IllegalStateException("Service cloud Firebase indisponible sur cet appareil."))
+        val firestore = getFirestoreSafe(context) ?: run {
+            com.example.util.TechnicalErrorTracker.record("Diffusion", technicalDetail = "Instance Firestore indisponible", category = "Système")
+            return@withContext Result.failure(IllegalStateException("Service d'envoi momentanément indisponible. Vérifiez votre connexion."))
+        }
 
         val currentUser = try {
             FirebaseAuth.getInstance().currentUser
@@ -202,9 +204,14 @@ object AdminBroadcastRepository {
         }
 
         if (currentUser == null || !SecurityUtils.isSuperAdminEmail(currentUser.email)) {
+            com.example.util.TechnicalErrorTracker.record(
+                source = "Diffusion",
+                technicalDetail = "Session cloud non authentifiée avec le compte autorisé (${currentUser?.email ?: "aucun"})",
+                category = "Connexion"
+            )
             return@withContext Result.failure(
                 IllegalStateException(
-                    "Aucune session Google Cloud active dans Firebase pour ${SecurityUtils.PRIMARY_ADMIN_EMAIL}. Appuyez sur « Connecter Google (Firebase) »."
+                    "Veuillez d'abord vous connecter avec votre compte Google autorisé avant d'envoyer."
                 )
             )
         }
@@ -212,9 +219,14 @@ object AdminBroadcastRepository {
         val isVerified = currentUser.isEmailVerified ||
             currentUser.providerData.any { it.providerId == "google.com" }
         if (!isVerified) {
+            com.example.util.TechnicalErrorTracker.record(
+                source = "Diffusion",
+                technicalDetail = "Compte non vérifié (${currentUser.email})",
+                category = "Connexion"
+            )
             return@withContext Result.failure(
                 IllegalStateException(
-                    "Votre session Firebase (${currentUser.email}) n'est pas encore vérifiée. Connectez-vous via Google ou validez le lien reçu dans Gmail."
+                    "Votre compte n'est pas encore vérifié. Validez d'abord le lien reçu par e-mail ou utilisez Google."
                 )
             )
         }
@@ -253,13 +265,12 @@ object AdminBroadcastRepository {
             Result.success(created)
         } catch (e: Exception) {
             Log.e(TAG, "Erreur publication annonce: ${e.message}", e)
+            com.example.util.TechnicalErrorTracker.record("Diffusion", e, category = "Système")
             val msg = e.message.orEmpty()
             val friendly = when {
-                msg.contains("PERMISSION_DENIED", ignoreCase = true) ->
-                    "Accès refusé par les règles Firebase : vérifiez que vous êtes connecté avec Google (${SecurityUtils.PRIMARY_ADMIN_EMAIL}) et que les règles Firestore sont déployées."
                 msg.contains("UNAVAILABLE", ignoreCase = true) || msg.contains("network", ignoreCase = true) ->
                     "Réseau indisponible. Vérifiez votre connexion Internet puis réessayez."
-                else -> e.localizedMessage ?: "Échec de l'envoi du message."
+                else -> "Impossible d'envoyer le message pour le moment. Veuillez réessayer."
             }
             Result.failure(Exception(friendly, e))
         }
@@ -314,16 +325,19 @@ object AdminBroadcastRepository {
             } catch (_: Exception) {}
 
             Log.w(TAG, "Erreur lecture annonces: ${e.message}")
-            Result.failure(e)
+            com.example.util.TechnicalErrorTracker.record("Lecture messages", e, category = "Réseau")
+            Result.failure(Exception("Impossible de charger les messages pour le moment.", e))
         }
     }
 
     suspend fun deleteAnnouncement(context: Context, announcementId: String): Result<Unit> = withContext(Dispatchers.IO) {
         if (announcementId.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("Identifiant d'annonce invalide."))
+            return@withContext Result.failure(IllegalArgumentException("Élément introuvable."))
         }
-        val firestore = getFirestoreSafe(context)
-            ?: return@withContext Result.failure(IllegalStateException("Firestore indisponible."))
+        val firestore = getFirestoreSafe(context) ?: run {
+            com.example.util.TechnicalErrorTracker.record("Suppression message", technicalDetail = "Instance Firestore indisponible", category = "Système")
+            return@withContext Result.failure(IllegalStateException("Service momentanément indisponible."))
+        }
 
         try {
             withTimeoutOrNull(10_000L) {
@@ -335,7 +349,8 @@ object AdminBroadcastRepository {
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e(TAG, "Erreur suppression annonce: ${e.message}", e)
-            Result.failure(e)
+            com.example.util.TechnicalErrorTracker.record("Suppression message", e, category = "Système")
+            Result.failure(Exception("Impossible de supprimer ce message pour le moment.", e))
         }
     }
 

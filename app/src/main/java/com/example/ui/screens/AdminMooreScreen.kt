@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -16,6 +20,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -28,6 +35,7 @@ import com.example.data.local.TranslationAnalyticsEntity
 import com.example.ui.SamAiViewModel
 import com.example.ui.SecurityTestResult
 import com.example.ui.navigation.Screen
+import com.example.util.TechnicalErrorRecord
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -38,6 +46,7 @@ fun AdminMooreScreen(viewModel: SamAiViewModel, navController: NavController) {
     val isAdminAuth by viewModel.isAdminAuthenticated.collectAsState()
     val auditLogs by viewModel.auditLogs.collectAsState(initial = emptyList())
     val securityReport by viewModel.securityReport.collectAsState()
+    val technicalErrors by viewModel.technicalErrors.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     val knowledgeList by viewModel.allKnowledge.collectAsState(initial = emptyList())
@@ -331,6 +340,25 @@ fun AdminMooreScreen(viewModel: SamAiViewModel, navController: NavController) {
                         text = { Text("Sécurité & Tests", maxLines = 1) },
                         icon = { Icon(Icons.Default.Shield, contentDescription = null) }
                     )
+                    Tab(
+                        selected = currentTab == 6,
+                        onClick = { currentTab = 6 },
+                        text = {
+                            val errCount = technicalErrors.size
+                            Text(
+                                text = if (errCount > 0) "Erreurs Tech ($errCount)" else "Erreurs Tech",
+                                maxLines = 1
+                            )
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.BugReport,
+                                contentDescription = null,
+                                tint = if (technicalErrors.isNotEmpty()) MaterialTheme.colorScheme.error else LocalContentColor.current
+                            )
+                        },
+                        modifier = Modifier.testTag("tab_admin_technical_errors")
+                    )
                 }
 
                 if (actionMessage != null) {
@@ -604,6 +632,10 @@ fun AdminMooreScreen(viewModel: SamAiViewModel, navController: NavController) {
                                 }
                             }
                         }
+                    }
+                    6 -> {
+                        // --- ONGLET 6 : CONSOLE DÉVELOPPEUR — ERREURS TECHNIQUES CAPTURÉES ---
+                        TechnicalErrorsTab(viewModel = viewModel)
                     }
                 }
             }
@@ -2380,4 +2412,335 @@ fun TranslationEventCard(translation: TranslationAnalyticsEntity) {
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TechnicalErrorsTab(viewModel: SamAiViewModel) {
+    val context = LocalContext.current
+    val technicalErrors by viewModel.technicalErrors.collectAsState()
+    var selectedCategory by remember { mutableStateOf("Toutes") }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val categories = listOf("Toutes", "IA & Voix", "Traduction", "Connexion", "Réseau", "Système")
+
+    val filteredErrors = remember(technicalErrors, selectedCategory, searchQuery) {
+        val query = searchQuery.trim()
+        technicalErrors.filter { record ->
+            val matchCat = selectedCategory == "Toutes" || record.category.equals(selectedCategory, ignoreCase = true)
+            val matchQuery = query.isBlank() ||
+                record.source.contains(query, ignoreCase = true) ||
+                record.errorType.contains(query, ignoreCase = true) ||
+                record.technicalMessage.contains(query, ignoreCase = true) ||
+                (record.httpCode?.toString()?.contains(query) == true)
+            matchCat && matchQuery
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("list_technical_errors"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            ElevatedCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = if (technicalErrors.isEmpty()) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                    }
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (technicalErrors.isEmpty()) Icons.Default.CheckCircle else Icons.Default.BugReport,
+                                contentDescription = null,
+                                tint = if (technicalErrors.isEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Journal Technique Développeur",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (technicalErrors.isEmpty()) {
+                                        "Aucune erreur technique détectée pour le moment."
+                                    } else {
+                                        "${technicalErrors.size} erreur(s) masquée(s) aux utilisateurs et enregistrée(s) ici."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                val report = viewModel.getTechnicalErrorsReport()
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Rapport Erreurs Sam AI", report))
+                                Toast.makeText(context, "Rapport technique copié dans le presse-papiers.", Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = technicalErrors.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_copy_all_tech_errors")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copier tout", maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.clearTechnicalErrors()
+                                Toast.makeText(context, "Journal des erreurs techniques effacé.", Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = technicalErrors.isNotEmpty(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_clear_all_tech_errors")
+                        ) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Effacer", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Filtrer par module, code HTTP, exception...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotBlank()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Effacer la recherche")
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                singleLine = true
+            )
+        }
+
+        item {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories.forEach { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text(cat, maxLines = 1, softWrap = false) }
+                    )
+                }
+            }
+        }
+
+        if (filteredErrors.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Verified,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Text(
+                            text = if (technicalErrors.isEmpty()) "Tout fonctionne normalement" else "Aucun résultat pour ce filtre",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Toutes les exceptions réseau, API, vocaux, auth et crashs détectés dans l'application apparaîtront ici avec leur trace complète.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(filteredErrors, key = { it.id }) { errorRecord ->
+                TechnicalErrorCard(record = errorRecord)
+            }
+        }
+    }
+}
+
+@Composable
+fun TechnicalErrorCard(record: TechnicalErrorRecord) {
+    val context = LocalContext.current
+    val sdf = remember { SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.FRANCE) }
+    val formattedDate = remember(record.timestamp) { sdf.format(Date(record.timestamp)) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            text = record.category,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (record.httpCode != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer
+                        ) {
+                            Text(
+                                text = "HTTP ${record.httpCode}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val singleReport = buildString {
+                            append("[$formattedDate] ${record.category} • ${record.source}\n")
+                            append("Type : ${record.errorType}")
+                            if (record.httpCode != null) append(" (HTTP ${record.httpCode})")
+                            append("\nDétail : ${record.technicalMessage}")
+                            if (record.stackSummary.isNotBlank()) append("\nTrace :\n${record.stackSummary}")
+                        }
+                        cm.setPrimaryClip(ClipData.newPlainText("Erreur Technique Sam AI", singleReport))
+                        Toast.makeText(context, "Erreur copiée.", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copier cette erreur technique",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = "${record.source} • ${record.errorType}",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Text(
+                text = formattedDate,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline
+            )
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = record.technicalMessage,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+
+            if (record.stackSummary.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = record.stackSummary,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 

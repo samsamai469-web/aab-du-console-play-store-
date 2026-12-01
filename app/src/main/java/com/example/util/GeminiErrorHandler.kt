@@ -31,7 +31,7 @@ object GeminiErrorHandler {
         encodeDefaults = true
     }
 
-    fun parse(throwable: Throwable): ParsedGeminiError {
+    fun parse(throwable: Throwable, source: String = "Assistant & IA"): ParsedGeminiError {
         val causeChain = generateSequence(throwable) { it.cause }.take(10).toList()
 
         var httpCode: Int? = null
@@ -158,48 +158,41 @@ object GeminiErrorHandler {
         val conciseDetail = (serverMessage ?: throwable.localizedMessage ?: throwable::class.java.simpleName)
             .replace(Regex("\\s+"), " ")
             .trim()
-            .take(180)
+            .take(260)
+
+        TechnicalErrorTracker.record(
+            source = source,
+            throwable = throwable,
+            technicalDetail = conciseDetail,
+            httpCode = httpCode ?: inferredHttpCode,
+            category = if (isConnectivityException || isTimeoutException) "Réseau" else "IA & Voix"
+        )
 
         val friendlyMessage = when {
-            isMissingApiKey ->
-                "Clé API Google Gemini manquante. Configurez GEMINI_API_KEY dans Secrets (ou GitHub Secrets)."
-
-            isServiceDisabled ->
-                "L'API Generative Language (Google Gemini) n'est pas activée pour cette clé ou ce projet Google Cloud. ($conciseDetail)"
+            isMissingApiKey || isServiceDisabled || isModelNotFound || isAuthError ->
+                "Service momentanément indisponible. Veuillez réessayer dans un instant."
 
             isUnsupportedLocation ->
-                "Ce modèle Gemini n'est pas encore disponible dans votre région."
+                "Ce service n'est pas encore disponible dans votre zone."
 
             isBlockedContent ->
-                "La requête ou la réponse a été bloquée par le filtre de sécurité du modèle. Reformulez votre message."
+                "Ce message n'a pas pu être traité. Essayez de le reformuler autrement."
 
-            isModelNotFound ->
-                "Le modèle Google demandé n'est pas disponible sur ce point d'accès ($conciseDetail)."
-
-            isTemporaryOverload ->
-                "Les serveurs Google IA sont momentanément très sollicités (Code ${inferredHttpCode ?: 503}). Veuillez réessayer dans quelques secondes."
-
-            isQuotaOrBilling ->
-                "Quota ou limite de requêtes Google IA temporairement atteint (Code ${inferredHttpCode ?: 429}). Patientez un instant ou vérifiez votre quota Google AI Studio."
-
-            isAuthError ->
-                "Clé API Google Gemini invalide ou refusée (Code ${inferredHttpCode ?: 403}) : $conciseDetail"
-
-            inferredHttpCode != null ->
-                "Erreur du service Google IA (Code $inferredHttpCode) : $conciseDetail"
+            isTemporaryOverload || isQuotaOrBilling ->
+                "Service momentanément très sollicité. Patientez quelques secondes puis réessayez."
 
             isTimeoutException ->
-                "Le serveur Google IA met plus de temps que prévu à répondre. Veuillez réessayer."
+                "La réponse prend plus de temps que prévu. Veuillez réessayer."
 
             isConnectivityException ->
                 if (com.example.data.local.ApiKeyManager.hasActiveInternetConnection()) {
-                    "Le service Google IA est momentanément inaccessible ($conciseDetail). Veuillez réessayer dans un instant."
+                    "Service momentanément inaccessible. Veuillez réessayer dans un instant."
                 } else {
-                    "Connexion au service d'IA impossible. Veuillez vérifier votre réseau Internet et réessayer."
+                    "Connexion Internet impossible. Vérifiez votre réseau et réessayez."
                 }
 
             else ->
-                "Erreur du service Google IA (${throwable::class.java.simpleName}) : $conciseDetail"
+                "Service momentanément indisponible. Veuillez réessayer dans un instant."
         }
 
         return ParsedGeminiError(

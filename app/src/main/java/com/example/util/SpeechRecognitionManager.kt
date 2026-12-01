@@ -644,11 +644,12 @@ class SpeechRecognitionManager(private val context: Context) {
                 }
             }.onFailure { err ->
                 Log.e(TAG, "Erreur transcription audio Google Gemini: ${err.message}")
-                val errMsg = when {
-                    err.message?.contains("API") == true -> "Service vocal Google momentanément indisponible."
-                    err.message?.contains("connexion") == true || err.message?.contains("réseau") == true -> "Vérifiez votre connexion Internet."
-                    else -> err.localizedMessage ?: "Erreur de transcription audio."
-                }
+                val errMsg = UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Dictée vocale",
+                    throwable = err,
+                    rawMessage = err.message,
+                    fallback = "Impossible de comprendre la voix pour le moment. Réessayez."
+                )
                 _state.value = State.Error(errMsg)
                 val stopCb = pendingStopCallback
                 pendingStopCallback = null

@@ -58,6 +58,7 @@ fun TranslationScreen(
     val sourceLang by viewModel.sourceLanguage.collectAsStateWithLifecycle()
     val targetLang by viewModel.targetLanguage.collectAsStateWithLifecycle()
     val translatedText by viewModel.translatedText.collectAsStateWithLifecycle()
+    val isTranslationError by viewModel.isTranslationError.collectAsStateWithLifecycle()
     val lastOutput by viewModel.lastTranslationOutput.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
     val allKnowledge by viewModel.allKnowledge.collectAsStateWithLifecycle()
@@ -99,8 +100,8 @@ fun TranslationScreen(
 
     var lastAutoSpokenSignature by remember { mutableStateOf("") }
     val activeEffectiveTgt = lastOutput?.targetLang ?: targetLang
-    LaunchedEffect(translatedText, activeEffectiveTgt) {
-        if (translatedText.isBlank()) {
+    LaunchedEffect(translatedText, activeEffectiveTgt, isTranslationError) {
+        if (translatedText.isBlank() || isTranslationError) {
             lastAutoSpokenSignature = ""
         } else if (
             !translatedText.startsWith("Erreur") &&
@@ -344,7 +345,7 @@ fun TranslationScreen(
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer
                                                     )
                                                     Text(
-                                                        text = if (isImageTranslating) "Gemini extrait le texte et le traduit..." else "Texte extrait prêt à être modifié ou traduit",
+                                                        text = if (isImageTranslating) "Analyse et traduction de l'image en cours..." else "Texte extrait prêt à être modifié ou traduit",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f)
                                                     )
@@ -709,15 +710,17 @@ fun TranslationScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            IconButton(
-                                                onClick = { ttsManager.speak(translatedText, effectiveTgt) },
-                                                modifier = Modifier.testTag("btn_audio_translation")
-                                            ) {
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.VolumeUp,
-                                                    contentDescription = "Écouter la traduction",
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
+                                            if (!isTranslationError) {
+                                                IconButton(
+                                                    onClick = { ttsManager.speak(translatedText, effectiveTgt) },
+                                                    modifier = Modifier.testTag("btn_audio_translation")
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.VolumeUp,
+                                                        contentDescription = "Écouter la traduction",
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
                                             }
 
                                             val isFav = userTranslations.any {

@@ -707,7 +707,8 @@ object FirebaseAuthService {
      * Traduction conviviale en français des exceptions et codes d'erreur Google Firebase
      */
     fun translateFirebaseError(e: Throwable?): String {
-        if (e == null) return "Une erreur inattendue est survenue."
+        if (e == null) return "Une erreur inattendue est survenue. Veuillez réessayer."
+        com.example.util.TechnicalErrorTracker.record("Authentification", e, category = "Connexion")
         val msg = e.message ?: ""
         return when {
             e is com.google.firebase.auth.FirebaseAuthWeakPasswordException ||
@@ -729,7 +730,7 @@ object FirebaseAuthService {
                     msg.contains("wrong-password", ignoreCase = true) ||
                     msg.contains("invalid-credential", ignoreCase = true) ||
                     msg.contains("INVALID_LOGIN_CREDENTIALS", ignoreCase = true) ->
-                "Mot de passe incorrect ou adresse email invalide."
+                "Mot de passe incorrect ou adresse e-mail invalide."
 
             e is com.google.firebase.FirebaseNetworkException ||
                     msg.contains("network", ignoreCase = true) ||
@@ -738,13 +739,13 @@ object FirebaseAuthService {
 
             msg.contains("operation is not allowed", ignoreCase = true) ||
                     msg.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ->
-                "L'inscription par e-mail/mot de passe n'est pas encore activée dans la console Firebase (Authentication > Sign-in method > Adresse e-mail/Mot de passe > Activer). Vous pouvez vous connecter immédiatement avec le bouton « Continuer avec Google » !"
+                "La connexion par e-mail est momentanément indisponible. Vous pouvez vous connecter avec « Continuer avec Google » !"
 
             msg.contains("too-many-requests", ignoreCase = true) ||
                     msg.contains("blocked", ignoreCase = true) ->
                 "Trop de tentatives infructueuses. Veuillez patienter un instant avant de réessayer."
 
-            else -> e.localizedMessage ?: "Erreur d'authentification. Veuillez réessayer."
+            else -> "Connexion impossible pour le moment. Veuillez réessayer."
         }
     }
 
@@ -762,8 +763,10 @@ object FirebaseAuthService {
             return Result.failure(Exception(validationError))
         }
 
-        val firebaseAuth = auth
-            ?: return Result.failure(Exception("Service Firebase Auth indisponible."))
+        val firebaseAuth = auth ?: run {
+            com.example.util.TechnicalErrorTracker.record("Lien e-mail", technicalDetail = "FirebaseAuth instance null", category = "Connexion")
+            return Result.failure(Exception("Service de connexion momentanément indisponible."))
+        }
 
         return withContext(Dispatchers.IO) {
             try {
@@ -811,8 +814,10 @@ object FirebaseAuthService {
         emailLink: String,
         fallbackEmail: String? = null
     ): Result<UserProfile> {
-        val firebaseAuth = auth
-            ?: return Result.failure(Exception("Service Firebase Auth indisponible."))
+        val firebaseAuth = auth ?: run {
+            com.example.util.TechnicalErrorTracker.record("Lien e-mail", technicalDetail = "FirebaseAuth instance null", category = "Connexion")
+            return Result.failure(Exception("Service de connexion momentanément indisponible."))
+        }
 
         val prefs = context.getSharedPreferences("auth_prefs", Context.MODE_PRIVATE)
         val savedEmail = fallbackEmail?.trim()?.lowercase() ?: prefs.getString("saved_email", null)
@@ -828,7 +833,7 @@ object FirebaseAuthService {
                     firebaseAuth.signInWithEmailLink(savedEmail, emailLink).await()
                 }
                 val user = authResult.user
-                    ?: return@withContext Result.failure(Exception("Échec de la validation du lien Firebase."))
+                    ?: return@withContext Result.failure(Exception("Impossible de valider le lien de connexion. Veuillez réessayer."))
 
                 val uid = user.uid
                 val displayName = user.displayName ?: savedName ?: savedEmail.substringBefore("@")
@@ -874,7 +879,12 @@ object FirebaseAuthService {
                 Result.failure(Exception("Délai de validation du lien dépassé. Vérifiez votre connexion."))
             } catch (e: Exception) {
                 Log.e(TAG, "Erreur signInWithEmailLink: ${e.message}", e)
-                Result.failure(Exception(e.localizedMessage ?: "Erreur lors de la validation du lien de connexion."))
+                val cleanMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Connexion par lien e-mail",
+                    throwable = e,
+                    fallback = "Impossible de valider ce lien de connexion. Veuillez en demander un nouveau."
+                )
+                Result.failure(Exception(cleanMsg))
             }
         }
     }
@@ -893,7 +903,8 @@ object FirebaseAuthService {
     ) {
         val firebaseAuth = auth
         if (firebaseAuth == null) {
-            onError("Firebase Auth n'est pas initialisé.")
+            com.example.util.TechnicalErrorTracker.record("Connexion SMS", technicalDetail = "FirebaseAuth instance null", category = "Connexion")
+            onError("Service de connexion SMS momentanément indisponible.")
             return
         }
 
@@ -944,8 +955,13 @@ object FirebaseAuthService {
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "Erreur onVerificationCompleted: ${e.message}", e)
+                        val cleanMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                            source = "Connexion SMS (auto)",
+                            throwable = e,
+                            fallback = "Connexion par SMS impossible pour le moment. Veuillez réessayer."
+                        )
                         withContext(Dispatchers.Main) {
-                            onError(e.localizedMessage ?: "Erreur d'auto-connexion")
+                            onError(cleanMsg)
                         }
                     }
                 }
@@ -953,14 +969,14 @@ object FirebaseAuthService {
 
             override fun onVerificationFailed(e: FirebaseException) {
                 Log.e(TAG, "onVerificationFailed: ${e.message}", e)
+                com.example.util.TechnicalErrorTracker.record("Connexion SMS", e, category = "Connexion")
                 val userMsg = when {
                     e.message?.contains("quota", ignoreCase = true) == true ->
-                        "Quota SMS Firebase atteint pour aujourd'hui. Veuillez vérifier dans la console Firebase ou utiliser le code de validation."
+                        "Trop de SMS envoyés récemment. Veuillez patienter ou utiliser le code de validation."
                     e.message?.contains("format", ignoreCase = true) == true || e.message?.contains("invalid", ignoreCase = true) == true ->
                         "Format de numéro de téléphone invalide. Ex: +226 70 00 00 00"
-                    e.message?.contains("app-not-authorized", ignoreCase = true) == true ->
-                        "L'authentification par téléphone doit être activée dans la console Firebase (Auth > Sign-in method > Téléphone)."
-                    else -> e.localizedMessage ?: "Impossible d'envoyer le SMS de vérification."
+                    else ->
+                        "Impossible d'envoyer le SMS de vérification pour le moment. Vérifiez votre numéro et réessayez."
                 }
                 onError(userMsg)
             }
@@ -988,7 +1004,12 @@ object FirebaseAuthService {
             PhoneAuthProvider.verifyPhoneNumber(builder.build())
         } catch (e: Exception) {
             Log.e(TAG, "Erreur lancement verifyPhoneNumber: ${e.message}", e)
-            onError(e.localizedMessage ?: "Erreur lors de la configuration de l'envoi SMS.")
+            val cleanMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                source = "Connexion SMS",
+                throwable = e,
+                fallback = "Impossible d'envoyer le SMS de vérification pour le moment."
+            )
+            onError(cleanMsg)
         }
     }
 
@@ -1001,13 +1022,15 @@ object FirebaseAuthService {
         name: String,
         phoneNumber: String
     ): Result<UserProfile> {
-        val firebaseAuth = auth
-            ?: return Result.failure(Exception("Service Firebase Auth indisponible."))
+        val firebaseAuth = auth ?: run {
+            com.example.util.TechnicalErrorTracker.record("Validation SMS", technicalDetail = "FirebaseAuth instance null", category = "Connexion")
+            return Result.failure(Exception("Service de connexion SMS momentanément indisponible."))
+        }
         return try {
             val credential = PhoneAuthProvider.getCredential(verificationId, smsCode.trim())
             val authResult = firebaseAuth.signInWithCredential(credential).await()
             val user = authResult.user
-                ?: return Result.failure(Exception("Impossible de récupérer l'utilisateur Firebase après validation."))
+                ?: return Result.failure(Exception("Impossible de finaliser la connexion pour le moment. Veuillez réessayer."))
 
             val uid = user.uid
             val phone = user.phoneNumber ?: phoneNumber
@@ -1037,7 +1060,12 @@ object FirebaseAuthService {
             Result.success(profile)
         } catch (e: Exception) {
             Log.e(TAG, "Erreur verifyPhoneOtpAndSignIn: ${e.message}", e)
-            Result.failure(Exception(e.localizedMessage ?: "Code SMS de vérification incorrect ou expiré."))
+            val cleanMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                source = "Validation code SMS",
+                throwable = e,
+                fallback = "Code SMS de vérification incorrect ou expiré."
+            )
+            Result.failure(Exception(cleanMsg))
         }
     }
 

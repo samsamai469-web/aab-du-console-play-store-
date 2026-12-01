@@ -288,7 +288,12 @@ fun VoiceRecognitionInteractiveOverlay(
             }
             context.startActivity(intent)
         } catch (e: Exception) {
-            Toast.makeText(context, "Impossible d'ouvrir les paramètres : ${e.message}", Toast.LENGTH_SHORT).show()
+            val safeMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                source = "Dictée vocale (Paramètres)",
+                throwable = e,
+                fallback = "Impossible d'ouvrir les paramètres de l'appareil."
+            )
+            Toast.makeText(context, safeMsg, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -356,7 +361,13 @@ fun VoiceRecognitionInteractiveOverlay(
 
     val isListening = speechState is SpeechRecognitionManager.State.Listening
     val isProcessing = speechState is SpeechRecognitionManager.State.Processing
-    val activeError = voiceError ?: (speechState as? SpeechRecognitionManager.State.Error)?.message
+    val rawSpeechErr = voiceError ?: (speechState as? SpeechRecognitionManager.State.Error)?.message
+    val activeError = rawSpeechErr?.let {
+        com.example.util.UserErrorSanitizer.sanitizeUserMessage(
+            rawMessage = it,
+            fallback = "Saisie vocale momentanément indisponible. Réessayez."
+        )
+    }
     val currentDisplayTranscript = when {
         recognizedText.isNotBlank() -> recognizedText
         partialText.isNotBlank() -> partialText

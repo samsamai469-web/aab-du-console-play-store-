@@ -737,8 +737,18 @@ fun SupportScreen(
                                                 ).show()
                                             } else {
                                                 isSubmitting = false
-                                                errorMessage = result.exceptionOrNull()?.message
-                                                    ?: (if (appLanguage == "en") "Please fill in the message before sending." else "Veuillez décrire votre demande avant d'envoyer.")
+                                                val ex = result.exceptionOrNull()
+                                                val fallbackMsg = if (appLanguage == "en") {
+                                                    "Please fill in the message before sending."
+                                                } else {
+                                                    "Veuillez décrire votre demande avant d'envoyer."
+                                                }
+                                                errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                                    source = "Support",
+                                                    throwable = ex,
+                                                    rawMessage = ex?.message,
+                                                    fallback = fallbackMsg
+                                                )
                                             }
                                         }
                                     }

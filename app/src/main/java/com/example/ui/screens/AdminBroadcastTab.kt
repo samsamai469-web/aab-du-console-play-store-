@@ -257,7 +257,11 @@ fun AdminBroadcastTab(
                                         }
                                         is GoogleAuthResult.Error -> {
                                             isSigningInFirebase = false
-                                            statusFeedback = false to "Connexion Google Firebase impossible sur cet APK (${authResult.message}). Vérifiez que l'empreinte SHA-1 de l'APK est ajoutée dans Firebase Console et le compte Google ajouté sur le téléphone."
+                                            statusFeedback = false to com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                                source = "Diffusion (Google Sign-In)",
+                                                rawMessage = authResult.message,
+                                                fallback = "Connexion Google impossible pour le moment. Veuillez réessayer."
+                                            )
                                         }
                                     }
                                 }

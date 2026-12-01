@@ -46,7 +46,12 @@ class LinguisticRepository(
                     details = "Word: ${knowledge.word}"
                 )
             )
-            return Pair(false, "Accès refusé. Privilèges administrateur requis.")
+            com.example.util.TechnicalErrorTracker.record(
+                source = "Dictionnaire",
+                technicalDetail = "Tentative d'insertion sans jeton valide (actor=$actorUserId, word=${knowledge.word})",
+                category = "Système"
+            )
+            return Pair(false, "Action impossible pour le moment. Veuillez réessayer.")
         }
 
         val officialItem = knowledge.copy(status = "validated", confidenceLevel = 100, source = "Administrateur Officiel Sam AI")
@@ -71,7 +76,12 @@ class LinguisticRepository(
         actorUserId: String = "guest"
     ): Pair<Boolean, String> {
         if (!SecurityUtils.verifyAdminToken(adminToken)) {
-            return Pair(false, "Action non autorisée. Jeton administrateur invalide.")
+            com.example.util.TechnicalErrorTracker.record(
+                source = "Dictionnaire",
+                technicalDetail = "Mise à jour statut refusée sans jeton valide (id=$id, actor=$actorUserId)",
+                category = "Système"
+            )
+            return Pair(false, "Action impossible pour le moment. Veuillez réessayer.")
         }
         linguisticDao.updateStatusWithHistory(id, status, history)
         auditDao?.insertLog(
@@ -92,7 +102,12 @@ class LinguisticRepository(
         actorUserId: String = "guest"
     ): Pair<Boolean, String> {
         if (!SecurityUtils.verifyAdminToken(adminToken)) {
-            return Pair(false, "Action non autorisée. Jeton administrateur invalide.")
+            com.example.util.TechnicalErrorTracker.record(
+                source = "Dictionnaire",
+                technicalDetail = "Suppression refusée sans jeton valide (id=$id, actor=$actorUserId)",
+                category = "Système"
+            )
+            return Pair(false, "Action impossible pour le moment. Veuillez réessayer.")
         }
         linguisticDao.deleteKnowledge(id)
         auditDao?.insertLog(

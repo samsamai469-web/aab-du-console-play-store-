@@ -1323,15 +1323,25 @@ fun SamAiWelcomeAuthSection(
                                                 )
                                             }
                                             googleAccountPickerLauncher.launch(pickerIntent)
-                                        } catch (_: Throwable) {
+                                        } catch (pickerEx: Throwable) {
                                             isGoogleLoading = false
-                                            errorMessage = "Impossible d'ouvrir Google Sign-In (${result.message}). Utilisez votre email ci-dessus."
+                                            errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                                source = "Connexion Google (Onboarding)",
+                                                throwable = pickerEx,
+                                                rawMessage = result.message,
+                                                fallback = "Connexion Google indisponible pour le moment. Utilisez votre email ci-dessus."
+                                            )
                                         }
                                     }
                                 }
                             } catch (t: Throwable) {
                                 isGoogleLoading = false
-                                errorMessage = t.localizedMessage ?: "Erreur lors de la connexion Google."
+                                errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                    source = "Connexion Google (Onboarding)",
+                                    throwable = t,
+                                    rawMessage = t.localizedMessage,
+                                    fallback = "Connexion Google impossible pour le moment. Veuillez réessayer."
+                                )
                             }
                         }
                     },

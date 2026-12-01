@@ -93,6 +93,17 @@ class SamAiViewModel(
 
     private val liveNewsFeedService = com.example.data.remote.LiveNewsFeedService()
 
+    val technicalErrors = com.example.util.TechnicalErrorTracker.errors
+
+    fun clearTechnicalErrors() {
+        com.example.util.TechnicalErrorTracker.clearAll()
+        auditLog("TECHNICAL_ERRORS_CLEARED", "INFO", "Journal des erreurs techniques effacé depuis la console.")
+    }
+
+    fun getTechnicalErrorsReport(): String {
+        return com.example.util.TechnicalErrorTracker.exportFormattedReport()
+    }
+
     fun auditLog(actionId: String, severity: String, details: String) {
         viewModelScope.launch {
             auditDao?.insertLog(
@@ -739,10 +750,19 @@ class SamAiViewModel(
                 auditLog("AUTH_GOOGLE_FIREBASE", "INFO", "Connexion Firebase réussie pour ${fbProfile.email}")
                 return Pair(true, "Connexion réussie avec Google !")
             } else {
-                val errorMsg = result.exceptionOrNull()?.message ?: "Erreur d'authentification Firebase"
+                val rawErr = result.exceptionOrNull()
+                val errorMsg = rawErr?.message ?: "Erreur d'authentification Firebase"
                 auditLog("AUTH_GOOGLE_FIREBASE_NOTICE", "WARNING", "Firebase sync notice: $errorMsg. Poursuite locale uniquement.")
+                com.example.util.TechnicalErrorTracker.record("Connexion Google", rawErr, errorMsg, category = "Connexion")
                 if (SecurityUtils.isSuperAdminEmail(cleanEmail)) {
-                    return Pair(false, "Échec de connexion Firebase pour le créateur : $errorMsg")
+                    return Pair(
+                        false,
+                        com.example.util.UserErrorSanitizer.sanitizeUserMessage(
+                            rawMessage = errorMsg,
+                            fallback = "Connexion Google impossible pour le moment. Veuillez réessayer.",
+                            throwable = rawErr
+                        )
+                    )
                 }
             }
         }
@@ -856,13 +876,23 @@ class SamAiViewModel(
                     onResult(true, "Bon retour ${finalProfile.name} !")
                 } else {
                     SecurityUtils.recordFailedLogin(cleanEmail)
-                    val errorMsg = result.exceptionOrNull()?.message ?: "Identifiants incorrects."
-                    auditLog("AUTH_EMAIL_FIREBASE_FAIL", "WARNING", "Échec de connexion Firebase Email pour $cleanEmail : $errorMsg")
+                    val rawEx = result.exceptionOrNull()
+                    val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Connexion e-mail",
+                        throwable = rawEx,
+                        rawMessage = rawEx?.message,
+                        fallback = "Identifiants incorrects ou connexion impossible."
+                    )
+                    auditLog("AUTH_EMAIL_FIREBASE_FAIL", "WARNING", "Échec de connexion Firebase Email pour $cleanEmail : ${rawEx?.message}")
                     onResult(false, errorMsg)
                 }
             } catch (e: Throwable) {
-                val errorMsg = e.localizedMessage ?: "Erreur de connexion. Veuillez réessayer."
-                auditLog("AUTH_EMAIL_CRASH", "ERROR", "Exception loginWithEmail: $errorMsg")
+                val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Connexion e-mail",
+                    throwable = e,
+                    fallback = "Connexion impossible pour le moment. Veuillez réessayer."
+                )
+                auditLog("AUTH_EMAIL_CRASH", "ERROR", "Exception loginWithEmail: ${e.message}")
                 onResult(false, errorMsg)
             }
         }
@@ -887,7 +917,13 @@ class SamAiViewModel(
                 auditLog("OTP_SENT_EMAIL", "INFO", "Code à 6 chiffres envoyé à $cleanEmail")
                 onResult(true, "Un code de confirmation à 6 chiffres a été envoyé par email à $cleanEmail. Consultez votre boîte de réception Gmail.", code)
             } else {
-                val msg = result.exceptionOrNull()?.message ?: "Impossible d'envoyer le code."
+                val rawEx = result.exceptionOrNull()
+                val msg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Envoi code e-mail",
+                    throwable = rawEx,
+                    rawMessage = rawEx?.message,
+                    fallback = "Impossible d'envoyer le code pour le moment. Veuillez réessayer."
+                )
                 onResult(false, msg, null)
             }
         }
@@ -907,8 +943,14 @@ class SamAiViewModel(
             // 1. Vérification stricte du code à 6 chiffres
             val otpResult = com.example.util.EmailVerificationOtpManager.verifyOtp(cleanEmail, otpCode)
             if (otpResult.isFailure) {
-                val err = otpResult.exceptionOrNull()?.message ?: "Code de confirmation invalide."
-                auditLog("OTP_VERIFY_FAIL", "WARNING", "Échec vérification code pour $cleanEmail: $err")
+                val rawEx = otpResult.exceptionOrNull()
+                val err = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Vérification code e-mail",
+                    throwable = rawEx,
+                    rawMessage = rawEx?.message,
+                    fallback = "Code de confirmation invalide."
+                )
+                auditLog("OTP_VERIFY_FAIL", "WARNING", "Échec vérification code pour $cleanEmail: ${rawEx?.message}")
                 onResult(false, err)
                 return@launch
             }
@@ -934,8 +976,14 @@ class SamAiViewModel(
                 auditLog("REGISTER_EMAIL_FIREBASE_SUCCESS", "INFO", "Compte créé et vérifié par code à 6 chiffres avec succès pour $cleanEmail")
                 onResult(true, "Compte certifié et créé avec succès ! Bienvenue ${finalProfile.name}.")
             } else {
-                val errorMsg = result.exceptionOrNull()?.message ?: "Erreur lors de la création du compte."
-                auditLog("REGISTER_EMAIL_FIREBASE_FAIL", "WARNING", "Échec création compte Firebase Email pour $cleanEmail : $errorMsg")
+                val rawEx = result.exceptionOrNull()
+                val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Création de compte",
+                    throwable = rawEx,
+                    rawMessage = rawEx?.message,
+                    fallback = "Impossible de créer le compte pour le moment. Veuillez réessayer."
+                )
+                auditLog("REGISTER_EMAIL_FIREBASE_FAIL", "WARNING", "Échec création compte Firebase Email pour $cleanEmail : ${rawEx?.message}")
                 onResult(false, errorMsg)
             }
         }
@@ -973,12 +1021,22 @@ class SamAiViewModel(
                     auditLog("REGISTER_EMAIL_FIREBASE_SUCCESS", "INFO", "Création de compte Firebase Email réussie pour $cleanEmail")
                     onResult(true, "Compte créé avec succès ! Bienvenue ${finalProfile.name}.")
                 } else {
-                    val errorMsg = result.exceptionOrNull()?.message ?: "Erreur lors de la création du compte."
-                    auditLog("REGISTER_EMAIL_FIREBASE_FAIL", "WARNING", "Échec création compte Firebase Email pour $cleanEmail : $errorMsg")
+                    val rawEx = result.exceptionOrNull()
+                    val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Création de compte",
+                        throwable = rawEx,
+                        rawMessage = rawEx?.message,
+                        fallback = "Impossible de créer le compte pour le moment. Veuillez réessayer."
+                    )
+                    auditLog("REGISTER_EMAIL_FIREBASE_FAIL", "WARNING", "Échec création compte Firebase Email pour $cleanEmail : ${rawEx?.message}")
                     onResult(false, errorMsg)
                 }
             } catch (e: Throwable) {
-                val errorMsg = e.localizedMessage ?: "Erreur lors de la création du compte."
+                val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Création de compte",
+                    throwable = e,
+                    fallback = "Impossible de créer le compte pour le moment. Veuillez réessayer."
+                )
                 onResult(false, errorMsg)
             }
         }
@@ -998,11 +1056,24 @@ class SamAiViewModel(
                     auditLog("AUTH_VERIFICATION_RESENT", "INFO", "Email de vérification renvoyé à $cleanEmail")
                     onResult(true, "Un nouvel email de confirmation a été envoyé à $cleanEmail. Vérifiez votre boîte Gmail (et dossier spam).")
                 } else {
-                    val errorMsg = result.exceptionOrNull()?.message ?: "Impossible de renvoyer l'email."
+                    val rawEx = result.exceptionOrNull()
+                    val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Renvoi vérification e-mail",
+                        throwable = rawEx,
+                        rawMessage = rawEx?.message,
+                        fallback = "Impossible de renvoyer l'e-mail pour le moment."
+                    )
                     onResult(false, errorMsg)
                 }
             } catch (e: Throwable) {
-                onResult(false, e.localizedMessage ?: "Impossible de renvoyer l'email.")
+                onResult(
+                    false,
+                    com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Renvoi vérification e-mail",
+                        throwable = e,
+                        fallback = "Impossible de renvoyer l'e-mail pour le moment."
+                    )
+                )
             }
         }
     }
@@ -1025,11 +1096,24 @@ class SamAiViewModel(
                     auditLog("AUTH_PASSWORD_RESET_SENT", "INFO", "Email de réinitialisation envoyé à $cleanEmail")
                     onResult(true, "Un email contenant les instructions de réinitialisation a été envoyé à $cleanEmail.")
                 } else {
-                    val errorMsg = result.exceptionOrNull()?.message ?: "Erreur lors de l'envoi de l'email."
+                    val rawEx = result.exceptionOrNull()
+                    val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Réinitialisation mot de passe",
+                        throwable = rawEx,
+                        rawMessage = rawEx?.message,
+                        fallback = "Impossible d'envoyer l'e-mail pour le moment."
+                    )
                     onResult(false, errorMsg)
                 }
             } catch (e: Throwable) {
-                onResult(false, e.localizedMessage ?: "Erreur lors de l'envoi de l'email.")
+                onResult(
+                    false,
+                    com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Réinitialisation mot de passe",
+                        throwable = e,
+                        fallback = "Impossible d'envoyer l'e-mail pour le moment."
+                    )
+                )
             }
         }
     }
@@ -1053,12 +1137,25 @@ class SamAiViewModel(
                     auditLog("AUTH_SIGNIN_LINK_SENT", "INFO", "Lien de connexion magique Firebase envoyé à $cleanEmail")
                     onResult(true, result.getOrNull() ?: "Lien de connexion envoyé avec succès !")
                 } else {
-                    val errorMsg = result.exceptionOrNull()?.message ?: "Échec de l'envoi du lien de connexion."
-                    auditLog("AUTH_SIGNIN_LINK_FAIL", "WARNING", "Échec envoi lien à $cleanEmail: $errorMsg")
+                    val rawEx = result.exceptionOrNull()
+                    val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Envoi lien e-mail",
+                        throwable = rawEx,
+                        rawMessage = rawEx?.message,
+                        fallback = "Impossible d'envoyer le lien de connexion pour le moment."
+                    )
+                    auditLog("AUTH_SIGNIN_LINK_FAIL", "WARNING", "Échec envoi lien à $cleanEmail: ${rawEx?.message}")
                     onResult(false, errorMsg)
                 }
             } catch (e: Throwable) {
-                onResult(false, e.localizedMessage ?: "Échec de l'envoi du lien de connexion.")
+                onResult(
+                    false,
+                    com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Envoi lien e-mail",
+                        throwable = e,
+                        fallback = "Impossible d'envoyer le lien de connexion pour le moment."
+                    )
+                )
             }
         }
     }
@@ -1092,8 +1189,14 @@ class SamAiViewModel(
                 auditLog("AUTH_SIGNIN_LINK_SUCCESS", "INFO", "Connexion automatique par lien Firebase réussie pour ${profile.email}")
                 onResult(true, "Connexion réussie ! Bienvenue ${finalProfile.name}.")
             } else {
-                val errorMsg = result.exceptionOrNull()?.message ?: "Échec de la connexion par lien."
-                auditLog("AUTH_SIGNIN_LINK_FAIL", "WARNING", "Échec validation lien: $errorMsg")
+                val rawEx = result.exceptionOrNull()
+                val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Lien de connexion",
+                    throwable = rawEx,
+                    rawMessage = rawEx?.message,
+                    fallback = "Impossible de valider ce lien de connexion."
+                )
+                auditLog("AUTH_SIGNIN_LINK_FAIL", "WARNING", "Échec validation lien: ${rawEx?.message}")
                 onResult(false, errorMsg)
             }
         }
@@ -1168,8 +1271,14 @@ class SamAiViewModel(
                 auditLog("AUTH_PHONE_FIREBASE_SUCCESS", "INFO", "Connexion Firebase par SMS validée pour ${profile.phoneNumber}")
                 onResult(true, "Connexion Firebase réussie !")
             } else {
-                val errorMsg = result.exceptionOrNull()?.message ?: "Erreur de validation du code SMS."
-                auditLog("AUTH_PHONE_FIREBASE_FAIL", "WARNING", "Échec vérification code SMS pour $phoneNumber: $errorMsg")
+                val rawEx = result.exceptionOrNull()
+                val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Validation code SMS",
+                    throwable = rawEx,
+                    rawMessage = rawEx?.message,
+                    fallback = "Code SMS incorrect ou expiré."
+                )
+                auditLog("AUTH_PHONE_FIREBASE_FAIL", "WARNING", "Échec vérification code SMS pour $phoneNumber: ${rawEx?.message}")
                 onResult(false, errorMsg)
             }
         }
@@ -1671,6 +1780,9 @@ class SamAiViewModel(
     private val _lastTranslationOutput = MutableStateFlow<com.example.data.repository.TranslationOutput?>(null)
     val lastTranslationOutput = _lastTranslationOutput.asStateFlow()
 
+    private val _isTranslationError = MutableStateFlow(false)
+    val isTranslationError = _isTranslationError.asStateFlow()
+
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating = _isGenerating.asStateFlow()
 
@@ -1703,6 +1815,7 @@ class SamAiViewModel(
         _sourceText.value = text
         if (text.isBlank()) {
             _translatedText.value = ""
+            _isTranslationError.value = false
             _lastTranslationOutput.value = null
         }
     }
@@ -1710,6 +1823,7 @@ class SamAiViewModel(
     fun clearSourceText() {
         _sourceText.value = ""
         _translatedText.value = ""
+        _isTranslationError.value = false
         _lastTranslationOutput.value = null
     }
 
@@ -1728,9 +1842,10 @@ class SamAiViewModel(
         _targetLanguage.value = newTgt
 
         val currentTrans = _translatedText.value
-        if (currentTrans.isNotBlank() && !currentTrans.startsWith("Erreur") && !currentTrans.startsWith("⚠️")) {
+        if (currentTrans.isNotBlank() && !_isTranslationError.value && !currentTrans.startsWith("Erreur") && !currentTrans.startsWith("⚠️")) {
             _sourceText.value = currentTrans
             _translatedText.value = ""
+            _isTranslationError.value = false
             _lastTranslationOutput.value = null
             if (_autoTranslateOnChange.value) {
                 translate(source = newSrc, target = newTgt, text = currentTrans)
@@ -1763,6 +1878,7 @@ class SamAiViewModel(
         activeTranslationJob = viewModelScope.launch {
             _isGenerating.value = true
             _translatedText.value = ""
+            _isTranslationError.value = false
             _lastTranslationOutput.value = null
             try {
                 val output = translationRepository.translate(
@@ -1773,6 +1889,7 @@ class SamAiViewModel(
                 ) { srcText, srcLang, tgtLang, localContext ->
                     aiRepository.translateDirectly(srcText, srcLang, tgtLang, localContext)
                 }
+                _isTranslationError.value = false
                 _translatedText.value = output.translatedText
                 _lastTranslationOutput.value = output
                 audienceManager?.recordTranslation(
@@ -1787,7 +1904,12 @@ class SamAiViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Job cancelled because user rapidly switched target language - ignore
             } catch (e: Exception) {
-                _translatedText.value = "Erreur de traduction : ${e.message}"
+                _isTranslationError.value = true
+                _translatedText.value = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Traduction texte",
+                    throwable = e,
+                    fallback = "Impossible de traduire pour le moment. Veuillez réessayer."
+                )
             } finally {
                 _isGenerating.value = false
             }
@@ -1868,6 +1990,7 @@ class SamAiViewModel(
 
                 withContext(Dispatchers.Main) {
                     _isImageTranslating.value = false
+                    _isTranslationError.value = false
                     _sourceText.value = result.extractedText
                     _translatedText.value = result.translatedText
                     _lastTranslationOutput.value = com.example.data.repository.TranslationOutput(
@@ -1903,9 +2026,14 @@ class SamAiViewModel(
                 }
             } catch (e: Exception) {
                 Log.e("SamAiViewModel", "Erreur traduction image: ${e.message}", e)
+                val friendlyErr = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Traduction Photo & OCR",
+                    throwable = e,
+                    fallback = "Impossible d'analyser cette image pour le moment. Vérifiez votre connexion."
+                )
                 withContext(Dispatchers.Main) {
                     _isImageTranslating.value = false
-                    _imageErrorMessage.value = "Erreur d'analyse de l'image : ${e.localizedMessage ?: "Vérifiez votre connexion"}"
+                    _imageErrorMessage.value = friendlyErr
                 }
             }
         }
@@ -2130,7 +2258,13 @@ class SamAiViewModel(
                     details = "Vocal compris: \"${understanding.understoodCleanText}\" [${understanding.intent.label}] -> \"${output.translatedText}\""
                 )
             } catch (e: Exception) {
-                _voiceState.value = VoiceUnderstandingState.Error("Erreur lors de la traduction vocale : ${e.message}")
+                _voiceState.value = VoiceUnderstandingState.Error(
+                    com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Traduction vocale",
+                        throwable = e,
+                        fallback = "Impossible de traduire ce message vocal pour le moment."
+                    )
+                )
             }
         }
     }
@@ -2832,12 +2966,12 @@ class SamAiViewModel(
                     throw ce
                 } catch (err: Throwable) {
                     Log.w("SamAiViewModel", "Firebase AI chat error: ${err.message}")
-                    geminiErrorMessage = com.example.util.GeminiErrorHandler.parse(err).userFriendlyMessage
+                    geminiErrorMessage = com.example.util.GeminiErrorHandler.parse(err, "Assistant Chat").userFriendlyMessage
                 }
 
                 if (responseText.isBlank() || isError) {
                     responseText = geminiErrorMessage?.takeIf { it.isNotBlank() }
-                        ?: "⚠️ Le service Sam AI n'a pas pu obtenir de réponse pour le moment. Vérifiez votre connexion Internet et réessayez."
+                        ?: "Le service Sam AI n'a pas pu répondre pour le moment. Vérifiez votre connexion Internet et réessayez."
                     isError = true
                     responseSources = emptyList()
                 }
@@ -2882,7 +3016,11 @@ class SamAiViewModel(
             } catch (t: Throwable) {
                 if (requestEpoch != chatSessionEpoch.get()) return@launch
                 Log.e("SamAiViewModel", "Unexpected error in askSamAiGemini: ${t.message}", t)
-                val errText = "⚠️ Service SAM AI : Une erreur temporaire est survenue. Veuillez réessayer."
+                val errText = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Assistant Chat",
+                    throwable = t,
+                    fallback = "Une erreur temporaire est survenue. Veuillez réessayer."
+                )
                 val botMsg = SamAiChatMessage(
                     sender = "sam_ai",
                     text = errText,
@@ -3162,7 +3300,12 @@ class SamAiViewModel(
         onComplete: (Boolean, String) -> Unit
     ) {
         if (!SecurityUtils.verifyAdminToken(_adminAuthToken.value)) {
-            onComplete(false, "Session administrateur requise.")
+            com.example.util.TechnicalErrorTracker.record(
+                source = "Diffusion",
+                technicalDetail = "Publication refusée : jeton d'autorisation manquant ou expiré",
+                category = "Connexion"
+            )
+            onComplete(false, "Action impossible pour le moment. Veuillez vous reconnecter et réessayer.")
             return
         }
         val appCtx = context.applicationContext
@@ -3184,7 +3327,13 @@ class SamAiViewModel(
                 },
                 onFailure = { err ->
                     auditLog("ADMIN_BROADCAST_FAILED", "WARN", "Échec diffusion : ${err.message}")
-                    onComplete(false, err.message ?: "Impossible d'envoyer le message.")
+                    val safeMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Diffusion",
+                        throwable = err,
+                        rawMessage = err.message,
+                        fallback = "Impossible d'envoyer le message pour le moment."
+                    )
+                    onComplete(false, safeMsg)
                 }
             )
         }
@@ -3196,7 +3345,12 @@ class SamAiViewModel(
         onComplete: (Boolean, String) -> Unit
     ) {
         if (!SecurityUtils.verifyAdminToken(_adminAuthToken.value)) {
-            onComplete(false, "Session administrateur requise.")
+            com.example.util.TechnicalErrorTracker.record(
+                source = "Suppression message",
+                technicalDetail = "Suppression refusée : jeton d'autorisation manquant ou expiré",
+                category = "Connexion"
+            )
+            onComplete(false, "Action impossible pour le moment. Veuillez vous reconnecter et réessayer.")
             return
         }
         val appCtx = context.applicationContext
@@ -3209,7 +3363,13 @@ class SamAiViewModel(
                     onComplete(true, "Annonce supprimée avec succès.")
                 },
                 onFailure = { err ->
-                    onComplete(false, err.message ?: "Erreur lors de la suppression.")
+                    val safeMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Suppression message",
+                        throwable = err,
+                        rawMessage = err.message,
+                        fallback = "Impossible de supprimer ce message pour le moment."
+                    )
+                    onComplete(false, safeMsg)
                 }
             )
         }

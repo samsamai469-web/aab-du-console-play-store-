@@ -61,4 +61,34 @@ class TtsAndErrorSanitizationTest {
             assertEquals("Unexpected phonetic output for '$input'", expected, formatted.lowercase())
         }
     }
+
+    @Test
+    fun userErrorSanitizer_stripsTechnicalAndAdminWordingWhilePreservingFrenchMessages() {
+        com.example.util.TechnicalErrorTracker.clearAll()
+
+        val adminErr = com.example.util.UserErrorSanitizer.sanitizeUserMessage(
+            rawMessage = "Session administrateur requise pour continuer."
+        )
+        assertFalse(adminErr.contains("administrateur", ignoreCase = true))
+
+        val firebaseErr = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+            source = "Connexion Test",
+            rawMessage = "FirebaseAuthException: INVALID_LOGIN_CREDENTIALS (HTTP 403)",
+            httpCode = 403
+        )
+        assertFalse(firebaseErr.contains("Firebase", ignoreCase = true))
+        assertFalse(firebaseErr.contains("403"))
+        assertFalse(firebaseErr.contains("INVALID_LOGIN_CREDENTIALS"))
+        assertFalse(firebaseErr.contains("administrateur", ignoreCase = true))
+
+        val normalFrenchRapide = com.example.util.UserErrorSanitizer.sanitizeUserMessage(
+            rawMessage = "Connexion rapide impossible, vérifiez le papier ou votre saisie."
+        )
+        assertEquals("Connexion rapide impossible, vérifiez le papier ou votre saisie.", normalFrenchRapide)
+
+        val recorded = com.example.util.TechnicalErrorTracker.errors.value
+        assertEquals(1, recorded.size)
+        assertEquals("Connexion Test", recorded.first().source)
+        assertEquals(403, recorded.first().httpCode)
+    }
 }

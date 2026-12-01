@@ -81,7 +81,6 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
 
     // Auth states
     var isGoogleLoading by remember { mutableStateOf(false) }
-    var showFirebaseWarningDialog by remember { mutableStateOf(false) }
     var showGoogleDirectDialog by remember { mutableStateOf(false) }
     var showEmailAuthDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
@@ -298,7 +297,11 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                             }
                                             is com.example.util.GoogleAuthResult.Error -> {
                                                 isGoogleLoading = false
-                                                firebaseLinkFeedback = "Échec Google Sign-In (${res.message}). Vérifiez l'empreinte SHA-1 de l'APK dans Firebase Console."
+                                                firebaseLinkFeedback = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                                    source = "Connexion Google (Profil)",
+                                                    rawMessage = res.message,
+                                                    fallback = "Connexion Google impossible pour le moment. Veuillez réessayer."
+                                                )
                                             }
                                         }
                                     }
@@ -1113,7 +1116,12 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                 }
                             } catch (t: Throwable) {
                                 isDirectLoading = false
-                                directError = t.localizedMessage ?: "Erreur de connexion"
+                                directError = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                    source = "Connexion directe (Profil)",
+                                    throwable = t,
+                                    rawMessage = t.localizedMessage,
+                                    fallback = "Connexion impossible pour le moment. Veuillez réessayer."
+                                )
                             }
                         }
                     },
@@ -1136,38 +1144,6 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
             }
         )
     }
-
-    // --- 0.2 DIALOGUE ERREUR 28433 (FIREBASE SHA-1) ---
-    if (showFirebaseWarningDialog) {
-        AlertDialog(
-            onDismissRequest = { showFirebaseWarningDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Configuration Incomplète")
-                }
-            },
-            text = {
-                Column {
-                    Text("L'erreur 28433 signifie que Firebase a rejeté la connexion car l'application Android n'est pas complètement reconnue.")
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Pour corriger cela, sur la console Firebase :", fontWeight = FontWeight.Bold)
-                    Text("1. Allez dans Paramètres du projet > Général.")
-                    Text("2. Assurez-vous d'avoir sélectionné une adresse email d'assistance (Support Email).")
-                    Text("3. Supprimez l'empreinte SHA-1 que vous avez ajoutée, puis ré-ajoutez-la (cela force Firebase à créer le client Android manquant).")
-                    Text("4. Patientez 5 minutes, puis téléchargez un nouveau fichier google-services.json pour vérifier qu'il contient bien un \"client_type\": 1.")
-                }
-            },
-            confirmButton = {
-                Button(onClick = { showFirebaseWarningDialog = false }) {
-                    Text("J'ai compris")
-                }
-            }
-        )
-    }
-
-
 
     // --- 2. EMAIL SIGN-IN & REGISTRATION DIALOG (FIREBASE AUTH & EMAIL LINK / PASSWORDLESS FLOW) ---
     if (showEmailAuthDialog) {
@@ -1202,7 +1178,11 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                 kotlinx.coroutines.delay(10000L)
                 if (isEmailLoading) {
                     isEmailLoading = false
-                    errorMessage = "Le serveur Firebase a pris trop de temps à répondre. Vérifiez votre connexion Internet et réessayez."
+                    errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Authentification Email (Profil)",
+                        rawMessage = "Timeout 10s Firebase Auth email",
+                        fallback = "La connexion prend plus de temps que prévu. Vérifiez votre connexion Internet et réessayez."
+                    )
                 }
             }
         }

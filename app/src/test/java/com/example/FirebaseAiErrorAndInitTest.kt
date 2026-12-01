@@ -50,9 +50,12 @@ class FirebaseAiErrorAndInitTest {
 
     @Test
     fun geminiErrorHandler_surfacesDirectGoogleApiErrorsClearly() {
+        com.example.util.TechnicalErrorTracker.clearAll()
+
         val missingKeyErr = GeminiErrorHandler.parse(MissingGeminiApiKeyException())
         assertTrue(missingKeyErr.isAuthError)
-        assertTrue(missingKeyErr.userFriendlyMessage.contains("GEMINI_API_KEY"))
+        assertFalse(missingKeyErr.userFriendlyMessage.contains("GEMINI_API_KEY", ignoreCase = true))
+        assertFalse(missingKeyErr.userFriendlyMessage.contains("administrateur", ignoreCase = true))
 
         val invalidKeyErr = GeminiErrorHandler.parse(
             GeminiApiHttpException(
@@ -64,7 +67,9 @@ class FirebaseAiErrorAndInitTest {
         )
         assertTrue(invalidKeyErr.isAuthError)
         assertEquals(403, invalidKeyErr.httpCode)
-        assertTrue(invalidKeyErr.userFriendlyMessage.contains("Clé API Google Gemini"))
+        assertFalse(invalidKeyErr.userFriendlyMessage.contains("Clé API", ignoreCase = true))
+        assertFalse(invalidKeyErr.userFriendlyMessage.contains("403"))
+        assertFalse(invalidKeyErr.userFriendlyMessage.contains("Gemini", ignoreCase = true))
 
         val quotaErr = GeminiErrorHandler.parse(
             GeminiApiHttpException(
@@ -76,7 +81,8 @@ class FirebaseAiErrorAndInitTest {
         )
         assertTrue(quotaErr.isRateLimited)
         assertEquals(429, quotaErr.httpCode)
-        assertTrue(quotaErr.userFriendlyMessage.contains("Quota") || quotaErr.userFriendlyMessage.contains("429"))
+        assertFalse(quotaErr.userFriendlyMessage.contains("429"))
+        assertTrue(quotaErr.userFriendlyMessage.contains("patientez", ignoreCase = true) || quotaErr.userFriendlyMessage.contains("sollicité", ignoreCase = true))
 
         val notFoundErr = GeminiErrorHandler.parse(
             GeminiApiHttpException(
@@ -87,7 +93,8 @@ class FirebaseAiErrorAndInitTest {
             )
         )
         assertEquals(404, notFoundErr.httpCode)
-        assertTrue(notFoundErr.userFriendlyMessage.contains("n'est pas disponible"))
+        assertFalse(notFoundErr.userFriendlyMessage.contains("404"))
+        assertTrue(notFoundErr.userFriendlyMessage.contains("indisponible", ignoreCase = true))
 
         val overloadErr = GeminiErrorHandler.parse(
             GeminiApiHttpException(
@@ -99,15 +106,21 @@ class FirebaseAiErrorAndInitTest {
         )
         assertTrue(overloadErr.isTemporaryOverload)
         assertEquals(503, overloadErr.httpCode)
+        assertFalse(overloadErr.userFriendlyMessage.contains("503"))
 
         val timeoutErr = GeminiErrorHandler.parse(SocketTimeoutException("Read timed out"))
         assertTrue(timeoutErr.userFriendlyMessage.contains("temps"))
 
         val hostErr = GeminiErrorHandler.parse(UnknownHostException("generativelanguage.googleapis.com"))
         assertTrue(
-            hostErr.userFriendlyMessage.contains("inaccessible") ||
-                hostErr.userFriendlyMessage.contains("réseau")
+            hostErr.userFriendlyMessage.contains("Connexion", ignoreCase = true) ||
+                hostErr.userFriendlyMessage.contains("réseau", ignoreCase = true)
         )
+
+        val recorded = com.example.util.TechnicalErrorTracker.errors.value
+        assertTrue(recorded.any { it.httpCode == 403 && it.technicalMessage.contains("API key not valid") })
+        assertTrue(recorded.any { it.httpCode == 429 && it.technicalMessage.contains("Quota exceeded") })
+        assertTrue(recorded.any { it.errorType == "MissingGeminiApiKeyException" })
     }
 
     @Test

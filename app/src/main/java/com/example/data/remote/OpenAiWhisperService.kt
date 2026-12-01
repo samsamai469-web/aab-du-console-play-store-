@@ -258,20 +258,28 @@ class OpenAiWhisperService(context: Context) {
         }
 
         val errMsg = when (lastError) {
-            null -> "Erreur temporaire de transcription audio."
+            null -> {
+                com.example.util.TechnicalErrorTracker.record("Dictée vocale", technicalDetail = "Échec transcription audio sans exception", category = "IA & Voix")
+                "Impossible de comprendre la voix pour le moment. Veuillez réessayer."
+            }
             is TimeoutCancellationException,
-            is java.util.concurrent.TimeoutException -> "Délai de transcription audio dépassé. Veuillez réessayer."
+            is java.util.concurrent.TimeoutException -> {
+                com.example.util.TechnicalErrorTracker.record("Dictée vocale", lastError, category = "Réseau")
+                "La transcription prend plus de temps que prévu. Veuillez réessayer."
+            }
             is MissingGeminiApiKeyException,
-            is GeminiApiHttpException -> GeminiErrorHandler.parse(lastError).userFriendlyMessage
+            is GeminiApiHttpException -> GeminiErrorHandler.parse(lastError, "Dictée vocale").userFriendlyMessage
             is java.net.UnknownHostException,
             is java.net.ConnectException,
-            is java.net.NoRouteToHostException ->
+            is java.net.NoRouteToHostException -> {
+                com.example.util.TechnicalErrorTracker.record("Dictée vocale", lastError, category = "Réseau")
                 if (ApiKeyManager.hasActiveInternetConnection()) {
-                    "Service vocal Google temporairement inaccessible. Veuillez réessayer."
+                    "Service vocal momentanément indisponible. Veuillez réessayer."
                 } else {
-                    "Erreur de connexion : vérifiez votre réseau."
+                    "Connexion Internet impossible. Vérifiez votre réseau."
                 }
-            else -> GeminiErrorHandler.parse(lastError).userFriendlyMessage
+            }
+            else -> GeminiErrorHandler.parse(lastError, "Dictée vocale").userFriendlyMessage
         }
         Result.failure(Exception(errMsg, lastError))
     }

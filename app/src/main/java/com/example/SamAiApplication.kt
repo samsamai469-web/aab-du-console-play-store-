@@ -56,11 +56,16 @@ class SamAiApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
+        try {
+            com.example.util.TechnicalErrorTracker.init(this)
+        } catch (_: Throwable) {}
+
         // 1. Initialiser le cache d'actualités local dès l'ouverture (App Check & Firebase sont initialisés dans MainActivity.onCreate avant tout appel Firebase)
         try {
             com.example.data.repository.NewsRepository.initContext(this)
         } catch (t: Throwable) {
             Log.w("SamAiApplication", "News cache init fallback: ${t.message}")
+            com.example.util.TechnicalErrorTracker.record("Démarrage Actualités", t)
         }
 
         // Précharger immédiatement en mémoire les 2 premières images de l'accueil (sans supprimer le cache disque)

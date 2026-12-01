@@ -232,12 +232,17 @@ fun SamAiGeminiAssistantModal(
                     err.contains("Haut-parleur actif", ignoreCase = true)
                 if (!isNormalSilenceOrCooldown) {
                     fallbackConsecutiveErrors++
-                    val isPermissionOrHardwareError = err.contains("Permission", ignoreCase = true) ||
-                        err.contains("Microphone", ignoreCase = true) ||
-                        err.contains("Clé API", ignoreCase = true)
+                    val cleanErr = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Assistant vocal en direct",
+                        rawMessage = err,
+                        fallback = "Service vocal momentanément indisponible."
+                    )
+                    val isPermissionOrHardwareError = cleanErr.contains("Permission", ignoreCase = true) ||
+                        cleanErr.contains("microphone", ignoreCase = true) ||
+                        cleanErr.contains("Connexion Internet", ignoreCase = true)
                     if (isPermissionOrHardwareError || fallbackConsecutiveErrors >= 2) {
                         isCallNoticeError = true
-                        liveCallStatusNotice = err
+                        liveCallStatusNotice = cleanErr
                     }
                 } else {
                     fallbackConsecutiveErrors = 0
@@ -265,7 +270,8 @@ fun SamAiGeminiAssistantModal(
     val startFallbackListening = rememberUpdatedState { listenFallbackTurn() }
 
     val realtimeManager = remember {
-        com.example.util.GoogleGeminiLiveCallManager(
+        lateinit var manager: com.example.util.GoogleGeminiLiveCallManager
+        manager = com.example.util.GoogleGeminiLiveCallManager(
             context = context,
             onTurnCompleted = { userText, aiText ->
                 liveUserDraft = ""
@@ -278,15 +284,18 @@ fun SamAiGeminiAssistantModal(
                 if (isVoiceCallActive && !isUsingFallbackRest) {
                     isUsingFallbackRest = true
                     liveCallState = VoiceCallState.USER_SPEAKING
+                    val cleanReason = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Appel vocal en direct",
+                        rawMessage = reason,
+                        fallback = "Connexion vocale momentanément indisponible."
+                    )
                     val isFatalReason = !com.example.data.local.ApiKeyManager.hasActiveInternetConnection() ||
-                        reason.contains("Clé API", ignoreCase = true) ||
-                        reason.contains("401") ||
-                        reason.contains("403") ||
-                        reason.contains("non activée", ignoreCase = true) ||
-                        reason.contains("Microphone", ignoreCase = true)
+                        manager.lastConnectionIsFatal.value ||
+                        cleanReason.contains("indisponible", ignoreCase = true) ||
+                        cleanReason.contains("microphone", ignoreCase = true)
                     if (isFatalReason) {
                         isCallNoticeError = true
-                        liveCallStatusNotice = reason
+                        liveCallStatusNotice = cleanReason
                     } else {
                         isCallNoticeError = false
                         liveCallStatusNotice = null
@@ -299,6 +308,7 @@ fun SamAiGeminiAssistantModal(
                 }
             }
         )
+        manager
     }
 
     val realtimeCallState by realtimeManager.callState.collectAsState()
@@ -470,7 +480,12 @@ fun SamAiGeminiAssistantModal(
                 },
                 onError = { err ->
                     isListeningVoice = false
-                    Toast.makeText(context, "Dictée vocale : $err", Toast.LENGTH_SHORT).show()
+                    val safeMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Dictée vocale Assistant",
+                        rawMessage = err,
+                        fallback = "Dictée vocale momentanément indisponible."
+                    )
+                    Toast.makeText(context, safeMsg, Toast.LENGTH_SHORT).show()
                 }
             )
         } else {
@@ -884,7 +899,12 @@ fun SamAiGeminiAssistantModal(
                                                 },
                                                 onError = { err ->
                                                     isListeningVoice = false
-                                                    Toast.makeText(context, "Micro : $err", Toast.LENGTH_SHORT).show()
+                                                    val safeMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                                        source = "Dictée vocale Assistant",
+                                                        rawMessage = err,
+                                                        fallback = "Microphone momentanément indisponible."
+                                                    )
+                                                    Toast.makeText(context, safeMsg, Toast.LENGTH_SHORT).show()
                                                 }
                                             )
                                         } else {
@@ -937,7 +957,12 @@ fun SamAiGeminiAssistantModal(
                                                 }
                                             },
                                             onError = { errMsg ->
-                                                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                                                val safeMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                                    source = "Assistant vocal en direct",
+                                                    rawMessage = errMsg,
+                                                    fallback = "Impossible de répondre pour le moment."
+                                                )
+                                                Toast.makeText(context, safeMsg, Toast.LENGTH_SHORT).show()
                                                 liveCallState = VoiceCallState.USER_SPEAKING
                                             }
                                         )
@@ -1520,7 +1545,7 @@ fun SamAiWeeklyHistoryDialog(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Sauvegardé sur Firebase. Vos discussions sont conservées pendant 1 semaine et se réinitialisent automatiquement chaque semaine.",
+                            text = "Sauvegardé dans votre espace sécurisé. Vos discussions sont conservées pendant 1 semaine et se réinitialisent automatiquement chaque semaine.",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -1572,7 +1597,7 @@ fun SamAiWeeklyHistoryDialog(
                             CircularProgressIndicator(modifier = Modifier.size(32.dp))
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Chargement depuis Firebase...",
+                                text = "Chargement de l'historique...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1816,7 +1841,7 @@ fun SamAiWeeklyHistoryDialog(
             },
             text = {
                 Text(
-                    text = "Toutes les discussions et questions enregistrées sur Firebase pour cette semaine seront définitivement supprimées.",
+                    text = "Toutes les discussions et questions enregistrées pour cette semaine seront définitivement supprimées.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -1825,7 +1850,7 @@ fun SamAiWeeklyHistoryDialog(
                     onClick = {
                         viewModel.clearSamAiChat(deleteFromFirebase = true)
                         showClearConfirmation = false
-                        Toast.makeText(context, "Historique supprimé de Firebase", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Historique supprimé", Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -1939,7 +1964,12 @@ fun MooreVoiceDialog(
             },
             onError = { err ->
                 isRecording = false
-                Toast.makeText(context, "Micro : $err", Toast.LENGTH_SHORT).show()
+                val safeMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Dictée Mooré Assistant",
+                    rawMessage = err,
+                    fallback = "Microphone momentanément indisponible."
+                )
+                Toast.makeText(context, safeMsg, Toast.LENGTH_SHORT).show()
             }
         )
     }
