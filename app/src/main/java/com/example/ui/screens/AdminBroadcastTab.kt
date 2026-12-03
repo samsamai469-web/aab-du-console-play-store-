@@ -246,10 +246,15 @@ fun AdminBroadcastTab(
                                             )
                                             firebaseAuthState = AdminBroadcastRepository.getFirebaseAdminAuthState()
                                             isSigningInFirebase = false
-                                            statusFeedback = if (firebaseAuthState.isReadyForCloudBroadcast) {
-                                                true to "Session Cloud Firebase activée pour ${account.email} !"
-                                            } else {
-                                                false to (if (ok) "Compte connecté (${account.email}), mais ${SecurityUtils.PRIMARY_ADMIN_EMAIL} est requis pour diffuser." else msg)
+                                            statusFeedback = when {
+                                                firebaseAuthState.isReadyForCloudBroadcast ->
+                                                    true to "Session Cloud Firebase activée pour ${account.email} !"
+                                                ok && SecurityUtils.isSuperAdminEmail(account.email) ->
+                                                    false to "Compte reconnu localement (${account.email}), mais la session Cloud Firebase n'a pas pu être validée. Consultez l'onglet Erreurs Tech."
+                                                ok ->
+                                                    false to "Compte connecté (${account.email}), mais ${SecurityUtils.PRIMARY_ADMIN_EMAIL} est requis pour diffuser."
+                                                else ->
+                                                    false to msg
                                             }
                                         }
                                         is GoogleAuthResult.Cancelled -> {

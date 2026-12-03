@@ -623,7 +623,8 @@ class SamAiViewModel(
                         email = googleAccount.email,
                         name = googleAccount.displayName,
                         photoUrl = googleAccount.photoUrl,
-                        googleSubjectId = googleAccount.googleId
+                        googleSubjectId = googleAccount.googleId,
+                        idToken = googleAccount.idToken
                     )
                     if (success) {
                         onComplete(true, null)
@@ -643,7 +644,8 @@ class SamAiViewModel(
                         email = googleAccount.email,
                         name = googleAccount.displayName,
                         photoUrl = googleAccount.photoUrl,
-                        googleSubjectId = googleAccount.googleId
+                        googleSubjectId = googleAccount.googleId,
+                        idToken = googleAccount.idToken ?: idToken
                     )
                     if (success) {
                         onComplete(true, null)
@@ -704,7 +706,7 @@ class SamAiViewModel(
         idToken: String? = null
     ): Pair<Boolean, String> {
         val cleanEmail = email.trim().lowercase()
-        val emailError = com.example.data.remote.FirebaseAuthService.validateEmailWithGoogleRules(cleanEmail)
+        val emailError = com.example.data.remote.FirebaseAuthService.validateGoogleAccountEmail(cleanEmail)
         if (cleanEmail.isBlank() || emailError != null) {
             auditLog("AUTH_GOOGLE_FAILED", "WARNING", "Tentative Google avec email invalide ou fictif: $cleanEmail")
             return Pair(false, emailError ?: "Adresse e-mail Google invalide")
@@ -751,15 +753,17 @@ class SamAiViewModel(
                 return Pair(true, "Connexion réussie avec Google !")
             } else {
                 val rawErr = result.exceptionOrNull()
-                val errorMsg = rawErr?.message ?: "Erreur d'authentification Firebase"
-                auditLog("AUTH_GOOGLE_FIREBASE_NOTICE", "WARNING", "Firebase sync notice: $errorMsg. Poursuite locale uniquement.")
+                val errorMsg = rawErr?.message ?: "Erreur d'authentification"
+                auditLog("AUTH_GOOGLE_FIREBASE_NOTICE", "WARNING", "Firebase sync notice: $errorMsg. Poursuite locale.")
                 com.example.util.TechnicalErrorTracker.record("Connexion Google", rawErr, errorMsg, category = "Connexion")
-                if (SecurityUtils.isSuperAdminEmail(cleanEmail)) {
+                if (rawErr is com.google.firebase.auth.FirebaseAuthInvalidUserException ||
+                    errorMsg.contains("désactivé", ignoreCase = true)
+                ) {
                     return Pair(
                         false,
                         com.example.util.UserErrorSanitizer.sanitizeUserMessage(
                             rawMessage = errorMsg,
-                            fallback = "Connexion Google impossible pour le moment. Veuillez réessayer.",
+                            fallback = "Ce compte Google n'est pas disponible pour le moment.",
                             throwable = rawErr
                         )
                     )

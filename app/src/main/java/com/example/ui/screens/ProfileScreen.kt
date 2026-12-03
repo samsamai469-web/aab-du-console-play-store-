@@ -81,7 +81,6 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
 
     // Auth states
     var isGoogleLoading by remember { mutableStateOf(false) }
-    var showGoogleDirectDialog by remember { mutableStateOf(false) }
     var showEmailAuthDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
 
@@ -288,6 +287,8 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                                 isFirebaseAdminReady = com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
                                                 if (ok && isFirebaseAdminReady) {
                                                     Toast.makeText(context, "Session Cloud Firebase activée !", Toast.LENGTH_SHORT).show()
+                                                } else if (ok) {
+                                                    firebaseLinkFeedback = "Compte reconnu localement, mais la validation Cloud n'a pas encore abouti."
                                                 } else {
                                                     firebaseLinkFeedback = msg
                                                 }
@@ -1032,119 +1033,6 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
         }
     }
 
-    // --- 0.15 DIALOGUE DE CONNEXION GOOGLE DIRECTE (SANS CRASH NI SORTIE D'APP) ---
-    if (showGoogleDirectDialog) {
-        var directEmail by remember { mutableStateOf("samsamai469@gmail.com") }
-        var directName by remember { mutableStateOf("SAM AI") }
-        var isDirectLoading by remember { mutableStateOf(false) }
-        var directError by remember { mutableStateOf<String?>(null) }
-
-        AlertDialog(
-            onDismissRequest = { if (!isDirectLoading) showGoogleDirectDialog = false },
-            icon = {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_google_logo),
-                    contentDescription = "Google",
-                    tint = Color.Unspecified,
-                    modifier = Modifier.size(36.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = "Connexion avec Google",
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-            },
-            text = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Confirmez votre compte Google officiel pour vous connecter :",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedTextField(
-                        value = directEmail,
-                        onValueChange = { directEmail = it.trim(); directError = null },
-                        label = { Text("Adresse Email Google") },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = directName,
-                        onValueChange = { directName = it; directError = null },
-                        label = { Text("Nom d'utilisateur") },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (directError != null) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = directError ?: "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val clean = directEmail.trim().lowercase()
-                        if (!clean.contains("@") || !clean.contains(".")) {
-                            directError = "Veuillez entrer une adresse email valide."
-                            return@Button
-                        }
-                        isDirectLoading = true
-                        directError = null
-                        coroutineScope.launch {
-                            try {
-                                val (ok, msg) = viewModel.loginWithGoogle(
-                                    email = clean,
-                                    name = directName.trim().ifBlank { clean.substringBefore("@") }
-                                )
-                                isDirectLoading = false
-                                if (ok) {
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    showGoogleDirectDialog = false
-                                } else {
-                                    directError = msg
-                                }
-                            } catch (t: Throwable) {
-                                isDirectLoading = false
-                                directError = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
-                                    source = "Connexion directe (Profil)",
-                                    throwable = t,
-                                    rawMessage = t.localizedMessage,
-                                    fallback = "Connexion impossible pour le moment. Veuillez réessayer."
-                                )
-                            }
-                        }
-                    },
-                    enabled = !isDirectLoading
-                ) {
-                    if (isDirectLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                    } else {
-                        Text("Se connecter maintenant", fontWeight = FontWeight.Bold)
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showGoogleDirectDialog = false },
-                    enabled = !isDirectLoading
-                ) {
-                    Text("Annuler")
-                }
-            }
-        )
-    }
-
     // --- 2. EMAIL SIGN-IN & REGISTRATION DIALOG (FIREBASE AUTH & EMAIL LINK / PASSWORDLESS FLOW) ---
     if (showEmailAuthDialog) {
         var authTab by remember { mutableIntStateOf(1) } // 0 = Se connecter, 1 = Créer un compte
@@ -1715,6 +1603,9 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                 Button(
                     onClick = {
                         viewModel.logout()
+                        coroutineScope.launch {
+                            com.example.util.GoogleAuthManager.clearCredentialState(context)
+                        }
                         showLogoutDialog = false
                         Toast.makeText(context, "Vous êtes maintenant en mode invité", Toast.LENGTH_SHORT).show()
                     },

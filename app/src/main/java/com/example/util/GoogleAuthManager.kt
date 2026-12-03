@@ -280,6 +280,93 @@ object GoogleAuthManager {
         return null
     }
 
+    private fun resolveWebClientId(context: Context): String {
+        return try {
+            val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+            val fromRes = if (resId != 0) context.getString(resId).trim() else ""
+            if (fromRes.isNotBlank() && fromRes.endsWith(".apps.googleusercontent.com")) {
+                fromRes
+            } else {
+                getGoogleClientId()
+            }
+        } catch (_: Throwable) {
+            getGoogleClientId()
+        }
+    }
+
+    private fun generateSecureNonce(byteLength: Int = 32): String {
+        val randomBytes = ByteArray(byteLength)
+        java.security.SecureRandom().nextBytes(randomBytes)
+        return android.util.Base64.encodeToString(
+            randomBytes,
+            android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING
+        )
+    }
+
+    private fun parseGoogleIdCredential(credential: androidx.credentials.Credential): GoogleAuthResult {
+        if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            val googleIdTokenCredential = try {
+                GoogleIdTokenCredential.createFrom(credential.data)
+            } catch (e: Throwable) {
+                Log.w(TAG, "Erreur parsing GoogleIdTokenCredential: ${e.message}", e)
+                TechnicalErrorTracker.record("Connexion Google", e, category = "Connexion")
+                return GoogleAuthResult.Error("Impossible de valider ce compte Google pour le moment.")
+            }
+
+            val idToken = googleIdTokenCredential.idToken
+            val jwtPayload = if (idToken.isNotBlank()) SecurityUtils.decodeJwtPayload(idToken) else null
+            val rawId = googleIdTokenCredential.id.trim()
+            val jwtEmail = jwtPayload?.get("email")?.trim().orEmpty()
+            val email = when {
+                rawId.contains("@") -> rawId.lowercase()
+                jwtEmail.contains("@") -> jwtEmail.lowercase()
+                else -> ""
+            }
+            if (email.isBlank()) {
+                TechnicalErrorTracker.record(
+                    source = "Connexion Google",
+                    technicalDetail = "ID Token Google sans adresse e-mail exploitable (id='$rawId')",
+                    category = "Connexion"
+                )
+                return GoogleAuthResult.Error("Aucune adresse e-mail n'a été retournée par ce compte Google.")
+            }
+
+            val name = googleIdTokenCredential.displayName?.takeIf { it.isNotBlank() }
+                ?: jwtPayload?.get("name")?.takeIf { it.isNotBlank() }
+                ?: email.substringBefore("@")
+            val photoUrl = googleIdTokenCredential.profilePictureUri?.toString()?.takeIf { it.isNotBlank() }
+                ?: jwtPayload?.get("picture")?.takeIf { it.isNotBlank() }
+                ?: "https://api.dicebear.com/7.x/initials/png?seed=${email}&backgroundColor=4285F4"
+            val googleId = jwtPayload?.get("sub")?.takeIf { it.isNotBlank() } ?: rawId.ifBlank { email }
+
+            return GoogleAuthResult.Success(
+                GoogleAccountInfo(
+                    email = email,
+                    displayName = name,
+                    photoUrl = photoUrl,
+                    idToken = idToken,
+                    googleId = googleId
+                )
+            )
+        } else {
+            Log.w(TAG, "Type d'identifiant non reconnu: ${credential.type}")
+            TechnicalErrorTracker.record("Connexion Google", technicalDetail = "Type d'identifiant non reconnu: ${credential.type}", category = "Connexion")
+            return GoogleAuthResult.Error("Impossible de valider ce compte Google pour le moment.")
+        }
+    }
+
+    /**
+     * Efface l'état d'identification CredentialManager lors de la déconnexion
+     */
+    suspend fun clearCredentialState(context: Context) {
+        try {
+            val credentialManager = CredentialManager.create(context.applicationContext)
+            credentialManager.clearCredentialState(androidx.credentials.ClearCredentialStateRequest())
+        } catch (t: Throwable) {
+            Log.w(TAG, "clearCredentialState notice: ${t.message}")
+        }
+    }
+
     /**
      * Lance le flux d'authentification Google officiel avec CredentialManager
      * Exécuté en toute sécurité avec repli garanti sans jamais crasher ni quitter l'application.
@@ -289,7 +376,9 @@ object GoogleAuthManager {
         serverClientId: String = "",
         sessionManager: AuthSessionManager? = null
     ): GoogleAuthResult = withContext(Dispatchers.Main) {
-        val effectiveClientId = "438563104660-t8bmjvsmt4dpl4elj7has3vsg7obfken.apps.googleusercontent.com"
+        val effectiveClientId = serverClientId.trim()
+            .takeIf { it.endsWith(".apps.googleusercontent.com") }
+            ?: resolveWebClientId(context)
 
         try {
             val act = context.findActivity()
@@ -299,53 +388,73 @@ object GoogleAuthManager {
                 return@withContext GoogleAuthResult.Error("Impossible d'ouvrir la fenêtre de connexion Google pour le moment.")
             }
 
-            val credentialManager = CredentialManager.create(act)
-            val hashedNonce = UUID.randomUUID().toString()
-            val googleIdOption = GetSignInWithGoogleOption.Builder(effectiveClientId)
-                .setNonce(hashedNonce)
+            val activityContext = android.content.MutableContextWrapper(act)
+            val credentialManager = CredentialManager.create(activityContext)
+            val nonce = generateSecureNonce()
+
+            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(effectiveClientId)
+                .setNonce(nonce)
                 .build()
 
-            val request = GetCredentialRequest.Builder()
-                .addCredentialOption(googleIdOption)
+            val primaryRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(signInWithGoogleOption)
                 .build()
 
-            val response = credentialManager.getCredential(act, request)
-            val credential = response.credential
-
-            if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
-                val email = googleIdTokenCredential.id
-                val name = googleIdTokenCredential.displayName ?: email.substringBefore("@")
-                val photoUrl = googleIdTokenCredential.profilePictureUri?.toString()
-                    ?: "https://api.dicebear.com/7.x/initials/png?seed=${email}&backgroundColor=4285F4"
-                val googleId = googleIdTokenCredential.id
-
-                return@withContext GoogleAuthResult.Success(
-                    GoogleAccountInfo(
-                        email = email,
-                        displayName = name,
-                        photoUrl = photoUrl,
-                        idToken = googleIdTokenCredential.idToken,
-                        googleId = googleId
-                    )
+            return@withContext try {
+                val response = credentialManager.getCredential(
+                    context = activityContext,
+                    request = primaryRequest
                 )
-            } else {
-                Log.w(TAG, "Type d'identifiant non reconnu: ${credential.type}")
-                TechnicalErrorTracker.record("Connexion Google", technicalDetail = "Type d'identifiant non reconnu: ${credential.type}", category = "Connexion")
-                return@withContext GoogleAuthResult.Error("Impossible de valider ce compte Google pour le moment.")
+                parseGoogleIdCredential(response.credential)
+            } catch (e: GetCredentialCancellationException) {
+                Log.i(TAG, "Authentification Google annulée par l'utilisateur")
+                GoogleAuthResult.Cancelled
+            } catch (primaryEx: GetCredentialException) {
+                val shouldTryBottomSheetFallback =
+                    primaryEx is androidx.credentials.exceptions.NoCredentialException ||
+                    primaryEx is androidx.credentials.exceptions.GetCredentialUnsupportedException ||
+                    primaryEx is androidx.credentials.exceptions.GetCredentialProviderConfigurationException ||
+                    primaryEx is androidx.credentials.exceptions.GetCredentialInterruptedException
+
+                if (shouldTryBottomSheetFallback) {
+                    try {
+                        val googleIdOption = com.google.android.libraries.identity.googleid.GetGoogleIdOption.Builder()
+                            .setFilterByAuthorizedAccounts(false)
+                            .setAutoSelectEnabled(false)
+                            .setServerClientId(effectiveClientId)
+                            .setNonce(generateSecureNonce())
+                            .build()
+                        val fallbackRequest = GetCredentialRequest.Builder()
+                            .addCredentialOption(googleIdOption)
+                            .build()
+                        val fallbackResponse = credentialManager.getCredential(
+                            context = activityContext,
+                            request = fallbackRequest
+                        )
+                        parseGoogleIdCredential(fallbackResponse.credential)
+                    } catch (cancelEx: GetCredentialCancellationException) {
+                        GoogleAuthResult.Cancelled
+                    } catch (fallbackEx: GetCredentialException) {
+                        Log.w(TAG, "Exception CredentialManager (fallback): ${fallbackEx.type} - ${fallbackEx.message}")
+                        val userMsg = UserErrorSanitizer.sanitizeAndRecord(
+                            source = "Connexion Google",
+                            throwable = fallbackEx,
+                            rawMessage = "${fallbackEx.type}: ${fallbackEx.message}",
+                            fallback = "Connexion Google impossible pour le moment. Vous pouvez aussi vous connecter par e-mail."
+                        )
+                        GoogleAuthResult.Error(userMsg)
+                    }
+                } else {
+                    Log.w(TAG, "Exception CredentialManager: ${primaryEx.type} - ${primaryEx.message}")
+                    val userMsg = UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Connexion Google",
+                        throwable = primaryEx,
+                        rawMessage = "${primaryEx.type}: ${primaryEx.message}",
+                        fallback = "Connexion Google impossible pour le moment. Vous pouvez aussi vous connecter par e-mail."
+                    )
+                    GoogleAuthResult.Error(userMsg)
+                }
             }
-        } catch (e: GetCredentialCancellationException) {
-            Log.i(TAG, "Authentification Google annulée par l'utilisateur")
-            return@withContext GoogleAuthResult.Cancelled
-        } catch (e: GetCredentialException) {
-            Log.w(TAG, "Exception CredentialManager: ${e.type} - ${e.message}")
-            val userMsg = UserErrorSanitizer.sanitizeAndRecord(
-                source = "Connexion Google",
-                throwable = e,
-                rawMessage = "${e.type}: ${e.message}",
-                fallback = "Connexion Google impossible pour le moment. Vous pouvez aussi vous connecter par e-mail."
-            )
-            return@withContext GoogleAuthResult.Error(userMsg)
         } catch (t: Throwable) {
             Log.e(TAG, "Exception rattrapée lors de launchCredentialManagerSignIn", t)
             val userMsg = UserErrorSanitizer.sanitizeAndRecord(

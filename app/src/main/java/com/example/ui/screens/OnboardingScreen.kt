@@ -732,6 +732,7 @@ fun SamAiWelcomeAuthSection(
     var isSubmitting by remember { mutableStateOf(false) }
     var isGoogleLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var googleErrorMessage by remember { mutableStateOf<String?>(null) }
     var resetConfirmationMessage by remember { mutableStateOf<String?>(null) }
 
     // Sélecteur officiel de compte Google du téléphone Android (ne dépend pas du SHA-1 et renvoie la vraie adresse choisie)
@@ -740,15 +741,23 @@ fun SamAiWelcomeAuthSection(
     ) { activityResult ->
         isGoogleLoading = false
         if (activityResult.resultCode == Activity.RESULT_OK) {
-            val selectedEmail = activityResult.data
-                ?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-                ?.trim()
+            val selectedEmail = (
+                activityResult.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+                    ?: activityResult.data?.extras?.getString("authAccount")
+                )?.trim()
                 ?.lowercase()
                 .orEmpty()
 
-            val validationErr = com.example.data.remote.FirebaseAuthService.validateEmailWithGoogleRules(selectedEmail)
+            val validationErr = com.example.data.remote.FirebaseAuthService.validateGoogleAccountEmail(selectedEmail)
             if (selectedEmail.isBlank() || validationErr != null) {
-                errorMessage = validationErr ?: "Aucune adresse Google valide n'a été sélectionnée."
+                com.example.util.TechnicalErrorTracker.record(
+                    source = "Sélecteur compte Google",
+                    technicalDetail = "Adresse invalide ou absente après sélection (resultCode=${activityResult.resultCode}, email='$selectedEmail')",
+                    category = "Connexion"
+                )
+                val msg = validationErr ?: "Aucune adresse Google valide n'a été sélectionnée."
+                googleErrorMessage = msg
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             } else if (viewModel != null) {
                 val derivedName = nameInput.trim().takeIf { it.isNotBlank() }
                     ?: selectedEmail.substringBefore("@")
@@ -763,6 +772,7 @@ fun SamAiWelcomeAuthSection(
 
                 coroutineScope.launch {
                     isGoogleLoading = true
+                    googleErrorMessage = null
                     val (ok, msg) = viewModel.loginWithGoogle(
                         email = selectedEmail,
                         name = derivedName
@@ -772,7 +782,8 @@ fun SamAiWelcomeAuthSection(
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         onAuthSuccess()
                     } else {
-                        errorMessage = msg
+                        googleErrorMessage = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -1257,12 +1268,13 @@ fun SamAiWelcomeAuthSection(
 
                 Spacer(modifier = Modifier.height(if (isCompact) 10.dp else 12.dp))
 
-                // Bouton "Continuer avec Google" (Utilise d'abord CredentialManager pour obtenir un idToken Firebase officiel)
+                // Bouton "Continuer avec Google" (Utilise d'abord CredentialManager pour obtenir un idToken officiel)
                 Surface(
                     onClick = {
                         if (isGoogleLoading) return@Surface
                         if (viewModel == null) return@Surface
                         errorMessage = null
+                        googleErrorMessage = null
                         resetConfirmationMessage = null
                         isGoogleLoading = true
                         coroutineScope.launch {
@@ -1271,10 +1283,10 @@ fun SamAiWelcomeAuthSection(
                                 when (result) {
                                     is com.example.util.GoogleAuthResult.Success -> {
                                         val googleEmail = result.account.email.trim()
-                                        val validationErr = com.example.data.remote.FirebaseAuthService.validateEmailWithGoogleRules(googleEmail)
+                                        val validationErr = com.example.data.remote.FirebaseAuthService.validateGoogleAccountEmail(googleEmail)
                                         if (googleEmail.isBlank() || validationErr != null) {
                                             isGoogleLoading = false
-                                            errorMessage = validationErr ?: "Aucune adresse email Google valide n'a été reçue."
+                                            googleErrorMessage = validationErr ?: "Aucune adresse email Google valide n'a été reçue."
                                         } else {
                                             val (ok, msg) = viewModel.loginWithGoogle(
                                                 email = googleEmail,
@@ -1288,16 +1300,16 @@ fun SamAiWelcomeAuthSection(
                                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                                 onAuthSuccess()
                                             } else {
-                                                errorMessage = msg
+                                                googleErrorMessage = msg
                                             }
                                         }
                                     }
                                     is com.example.util.GoogleAuthResult.Cancelled -> {
                                         isGoogleLoading = false
-                                        errorMessage = null
+                                        googleErrorMessage = null
                                     }
                                     is com.example.util.GoogleAuthResult.Error -> {
-                                        // Repli sur le sélecteur système uniquement si CredentialManager échoue
+                                        // Repli sur le sélecteur système si CredentialManager échoue
                                         try {
                                             val pickerIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                                                 AccountManager.newChooseAccountIntent(
@@ -1325,7 +1337,7 @@ fun SamAiWelcomeAuthSection(
                                             googleAccountPickerLauncher.launch(pickerIntent)
                                         } catch (pickerEx: Throwable) {
                                             isGoogleLoading = false
-                                            errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                            googleErrorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
                                                 source = "Connexion Google (Onboarding)",
                                                 throwable = pickerEx,
                                                 rawMessage = result.message,
@@ -1336,7 +1348,7 @@ fun SamAiWelcomeAuthSection(
                                 }
                             } catch (t: Throwable) {
                                 isGoogleLoading = false
-                                errorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                googleErrorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
                                     source = "Connexion Google (Onboarding)",
                                     throwable = t,
                                     rawMessage = t.localizedMessage,
@@ -1393,6 +1405,20 @@ fun SamAiWelcomeAuthSection(
                             )
                         }
                     }
+                }
+
+                if (!googleErrorMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = googleErrorMessage!!,
+                        color = Color(0xFFFF5252),
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        ),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }

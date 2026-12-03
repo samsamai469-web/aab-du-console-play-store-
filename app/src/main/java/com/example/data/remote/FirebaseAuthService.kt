@@ -149,20 +149,25 @@ object FirebaseAuthService {
         fallbackEmail: String? = null,
         fallbackName: String? = null,
         fallbackPhotoUrl: String? = null
-    ): Result<UserProfile> {
-        return try {
-            val firebaseAuth = auth
-                ?: return Result.failure(Exception("Service Firebase Auth indisponible. Vérifiez la configuration."))
+    ): Result<UserProfile> = withContext(Dispatchers.IO) {
+        try {
+            val firebaseAuth = auth ?: run {
+                appContext?.let { ensureInitialized(it) }
+                auth
+            } ?: return@withContext Result.failure(Exception("Service de connexion momentanément indisponible."))
 
             val credential = GoogleAuthProvider.getCredential(idToken, null)
-            val authResult = firebaseAuth.signInWithCredential(credential).await()
+            val authResult = withTimeout(12_000L) {
+                firebaseAuth.signInWithCredential(credential).await()
+            }
             val user = authResult.user
-                ?: return Result.failure(Exception("Impossible de récupérer les informations de l'utilisateur Google."))
+                ?: return@withContext Result.failure(Exception("Impossible de récupérer les informations du compte Google."))
 
             val uid = user.uid
             val email = (user.email ?: fallbackEmail)?.trim()?.lowercase().orEmpty()
-            if (email.isBlank() || validateEmailWithGoogleRules(email) != null) {
-                return Result.failure(Exception("Aucune adresse email Google valide n'a été sélectionnée."))
+            val emailError = validateGoogleAccountEmail(email)
+            if (email.isBlank() || emailError != null) {
+                return@withContext Result.failure(Exception(emailError ?: "Aucune adresse email Google valide n'a été sélectionnée."))
             }
             val displayName = user.displayName?.takeIf { it.isNotBlank() }
                 ?: fallbackName?.takeIf { it.isNotBlank() }
@@ -170,7 +175,7 @@ object FirebaseAuthService {
             val photoUrl = user.photoUrl?.toString() ?: fallbackPhotoUrl
 
             // Enregistrer ou mettre à jour dans Firestore en arrière-plan immédiat (non bloquant)
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            CoroutineScope(Dispatchers.IO).launch {
                 syncUserToFirestore(
                     uid = uid,
                     name = displayName,
@@ -190,6 +195,8 @@ object FirebaseAuthService {
             )
 
             Result.success(profile)
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(Exception("Délai de connexion dépassé. Vérifiez votre connexion Internet."))
         } catch (e: com.google.firebase.FirebaseNetworkException) {
             Result.failure(Exception("Aucune connexion Internet disponible. Veuillez vérifier votre réseau."))
         } catch (e: com.google.firebase.auth.FirebaseAuthInvalidUserException) {
@@ -289,8 +296,8 @@ object FirebaseAuthService {
         val domain = parts[1]
 
         val blockedPrefixes = setOf(
-            "utilisateur", "user", "invite", "guest", "anonyme", "anonymous",
-            "sansadresse", "exemple", "example", "test", "admin", "123456", "azerty", "qwerty"
+            "utilisateur", "invite", "guest", "anonyme", "anonymous",
+            "sansadresse", "exemple", "example", "123456", "azerty", "qwerty"
         )
         if (username in blockedPrefixes) return true
 
@@ -305,7 +312,26 @@ object FirebaseAuthService {
     }
 
     /**
-     * Vérification stricte de la validité de l'adresse email.
+     * Validation souple dédiée aux comptes déjà retournés par Google (CredentialManager / AccountManager) :
+     * n'exclut pas les adresses Google légitimes courtes (< 6 car.), avec '+', '_', '-' ou domaines Workspace.
+     */
+    fun validateGoogleAccountEmail(email: String): String? {
+        val clean = email.trim().lowercase()
+        if (clean.isBlank()) {
+            return "Aucune adresse email Google valide n'a été sélectionnée."
+        }
+        val basicEmailRegex = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$")
+        if (!basicEmailRegex.matches(clean)) {
+            return "Adresse email Google invalide."
+        }
+        if (isFakeOrPlaceholderEmail(clean)) {
+            return "Cette adresse email n'est pas autorisée."
+        }
+        return null
+    }
+
+    /**
+     * Vérification stricte de la validité de l'adresse email saisie manuellement.
      * Retourne null si valide, ou le message d'erreur précis en français.
      */
     fun validateEmailWithGoogleRules(email: String): String? {
