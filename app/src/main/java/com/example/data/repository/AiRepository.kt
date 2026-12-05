@@ -778,6 +778,8 @@ ${if (localContext.isNotBlank()) "Lexique de référence :\n$localContext" else 
         temperature: Double,
         maxOutputTokens: Int,
         preferredModel: String = LITE_GEMINI_MODEL,
+        inlineImageBytes: ByteArray? = null,
+        inlineImageMimeType: String = "image/jpeg",
         onPartialText: suspend (String) -> Unit
     ): GeminiRequestResult = withContext(Dispatchers.IO) {
         val baseModels = listOfNotNull(
@@ -813,11 +815,20 @@ ${if (localContext.isNotBlank()) "Lexique de référence :\n$localContext" else 
         }
 
         val resolvedKey = resolveApiKey()
-        val directContents = nonBlankMessages.map { msg ->
+        val lastUserIdx = nonBlankMessages.indexOfLast { it.role.equals("user", ignoreCase = true) }
+        val directContents = nonBlankMessages.mapIndexed { idx, msg ->
             val normalizedRole = if (msg.role.equals("user", ignoreCase = true)) "user" else "model"
+            val parts = if (idx == lastUserIdx && inlineImageBytes != null && inlineImageBytes.isNotEmpty()) {
+                listOf(
+                    DirectPartInput(inlineDataBytes = inlineImageBytes, inlineMimeType = inlineImageMimeType),
+                    DirectPartInput(text = msg.content)
+                )
+            } else {
+                listOf(DirectPartInput(text = msg.content))
+            }
             DirectContentInput(
                 role = normalizedRole,
-                parts = listOf(DirectPartInput(text = msg.content))
+                parts = parts
             )
         }
         val sysText = systemInstruction.takeIf { it.isNotBlank() }

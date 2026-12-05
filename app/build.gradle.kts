@@ -282,6 +282,12 @@ dependencies {
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)
 
+    // CameraX (Live Video Call Preview, Torch & Frame Analysis)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+
     // Unit Testing
     testImplementation(libs.junit)
     testImplementation(libs.androidx.core)

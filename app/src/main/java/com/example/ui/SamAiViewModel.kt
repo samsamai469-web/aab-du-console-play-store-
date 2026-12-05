@@ -2667,6 +2667,7 @@ class SamAiViewModel(
         userQuestion: String,
         isMooreVoice: Boolean = false,
         isVoiceCall: Boolean = false,
+        videoFrameJpeg: ByteArray? = null,
         onReply: ((String) -> Unit)? = null,
         onError: ((String) -> Unit)? = null
     ) {
@@ -2879,8 +2880,12 @@ class SamAiViewModel(
                             append(liveContextSummary)
                             append("\n--------------------------------\n")
                         }
-                        if (isVoiceCall) {
-                            append("Mode appel vocal en direct : réponds directement en phrases naturelles, fluides et concises à dire à voix haute, sans puces ni markdown, et sans commencer par 'Bonjour' ou 'Salut'. ")
+                        if (isVoiceCall && videoFrameJpeg != null) {
+                            append("Mode appel vidéo en direct (voix d'un jeune homme chaleureux) : tu vois l'image en temps réel de la caméra de l'utilisateur. ")
+                            append("Si l'utilisateur te salue de la main, salue-le chaleureusement ; s'il rit, ris gentiment ; s'il te montre un objet ou te demande comment faire, explique clairement en guidant (« Regarde, tu fais comme ça... »). ")
+                            append("Réponds en phrases naturelles, fluides et concises à dire à voix haute, sans puces ni markdown. ")
+                        } else if (isVoiceCall) {
+                            append("Mode appel vocal en direct (voix d'un jeune homme chaleureux) : réponds directement en phrases naturelles, fluides et concises à dire à voix haute, sans puces ni markdown, et sans commencer par 'Bonjour' ou 'Salut'. ")
                         } else {
                             append("Réponds directement en français clair, précis, structuré et naturel sans jamais commencer par 'Bonjour' (sauf si l'utilisateur salue uniquement). ")
                         }
@@ -2926,7 +2931,9 @@ class SamAiViewModel(
                             com.example.data.repository.AiRepository.LITE_GEMINI_MODEL
                         } else {
                             com.example.data.repository.AiRepository.DEFAULT_GEMINI_MODEL
-                        }
+                        },
+                        inlineImageBytes = videoFrameJpeg,
+                        inlineImageMimeType = "image/jpeg"
                     ) { partialRaw ->
                         if (requestEpoch != chatSessionEpoch.get() || isVoiceCall) return@executeGeminiRequestStreaming
                         val partialClean = sanitizeSamAiFallbackBranding(partialRaw)

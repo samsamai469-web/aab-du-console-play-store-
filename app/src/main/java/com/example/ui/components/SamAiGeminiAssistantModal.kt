@@ -106,6 +106,14 @@ fun SamAiGeminiAssistantModal(
     var showMooreVoiceDialog by remember { mutableStateOf(false) }
     var isVoiceCallActive by remember { mutableStateOf(false) }
     var isVoiceCallMinimized by remember { mutableStateOf(false) }
+    var isVideoCallMode by remember { mutableStateOf(false) }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val latestVideoFrameRef = remember { java.util.concurrent.atomic.AtomicReference<ByteArray?>(null) }
     var liveCallState by remember { mutableStateOf(VoiceCallState.CONNECTING) }
     var isLiveMicMuted by remember { mutableStateOf(false) }
     var isUsingFallbackRest by remember { mutableStateOf(false) }
@@ -164,6 +172,7 @@ fun SamAiGeminiAssistantModal(
                         userQuestion = clean,
                         isMooreVoice = false,
                         isVoiceCall = true,
+                        videoFrameJpeg = if (isVideoCallMode) latestVideoFrameRef.get() else null,
                         onReply = { botReply ->
                             liveUserDraft = ""
                             if (isVoiceCallActive) {
@@ -375,14 +384,47 @@ fun SamAiGeminiAssistantModal(
         liveCallStatusNotice = null
         isCallNoticeError = false
         liveCallState = VoiceCallState.CONNECTING
+        isVideoCallMode = false
+        latestVideoFrameRef.set(null)
         isVoiceCallMinimized = false
         isVoiceCallActive = true
-        realtimeManager.startCall()
+        realtimeManager.startCall(videoMode = false)
+    }
+
+    val beginLiveVideoCall = {
+        hasCameraPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (isVoiceCallActive) {
+            isVideoCallMode = true
+            isVoiceCallMinimized = false
+            realtimeManager.setVideoCallMode(true)
+        } else {
+            isListeningVoice = false
+            speechManager.reset()
+            ttsManager.stop()
+            hideKeyboard()
+            fallbackConsecutiveErrors = 0
+            isUsingFallbackRest = false
+            isLiveMicMuted = false
+            liveUserDraft = ""
+            liveAiDraft = ""
+            liveCallStatusNotice = null
+            isCallNoticeError = false
+            liveCallState = VoiceCallState.CONNECTING
+            isVideoCallMode = true
+            isVoiceCallMinimized = false
+            isVoiceCallActive = true
+            realtimeManager.startCall(videoMode = true)
+        }
     }
 
     val hangUpLiveCall = {
         isVoiceCallActive = false
         isVoiceCallMinimized = false
+        isVideoCallMode = false
+        latestVideoFrameRef.set(null)
         isUsingFallbackRest = false
         isLiveMicMuted = false
         fallbackConsecutiveErrors = 0
@@ -390,6 +432,7 @@ fun SamAiGeminiAssistantModal(
         liveAiDraft = ""
         liveCallStatusNotice = null
         isCallNoticeError = false
+        realtimeManager.setVideoCallMode(false)
         realtimeManager.stopCall()
         speechManager.reset()
         ttsManager.stop()
@@ -457,6 +500,46 @@ fun SamAiGeminiAssistantModal(
             beginLiveVoiceCall()
         } else {
             Toast.makeText(context, "Permission micro requise pour l'appel", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val liveVideoCallPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val micGranted = permissions[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = permissions[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            beginLiveVideoCall()
+        } else {
+            Toast.makeText(context, "Permission micro requise pour l'appel vidéo", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val cameraOnlyPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        hasCameraPermission = isGranted || ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCameraPermission) {
+            Toast.makeText(context, "Autorisez la caméra pour la vision en direct", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val openOrSwitchToVideoCall = {
+        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = camOk
+        if (micOk && camOk) {
+            beginLiveVideoCall()
+        } else {
+            val needed = mutableListOf<String>()
+            if (!micOk) needed.add(Manifest.permission.RECORD_AUDIO)
+            if (!camOk) needed.add(Manifest.permission.CAMERA)
+            liveVideoCallPermissionsLauncher.launch(needed.toTypedArray())
         }
     }
 
@@ -685,7 +768,12 @@ fun SamAiGeminiAssistantModal(
                         soundLevel = activeLiveSoundLevel,
                         callState = liveCallState,
                         isMicMuted = isLiveMicMuted,
-                        onExpandToFullScreen = { isVoiceCallMinimized = false },
+                        onExpandToFullScreen = {
+                            isVideoCallMode = false
+                            realtimeManager.setVideoCallMode(false)
+                            isVoiceCallMinimized = false
+                        },
+                        onSwitchToVideo = openOrSwitchToVideoCall,
                         onToggleMute = toggleLiveMicMute,
                         onHangUp = hangUpLiveCall
                     )
@@ -934,6 +1022,7 @@ fun SamAiGeminiAssistantModal(
                                         viewModel.askSamAiGemini(
                                             userQuestion = query,
                                             isVoiceCall = true,
+                                            videoFrameJpeg = if (isVideoCallMode) latestVideoFrameRef.get() else null,
                                             onReply = { botReply ->
                                                 if (isVoiceCallActive) {
                                                     liveCallState = VoiceCallState.SAM_SPEAKING
@@ -1027,10 +1116,12 @@ fun SamAiGeminiAssistantModal(
                                 }
                             }
 
-                            // Bouton Appel Vocal Saturne (cercle noir avec 5 barres d'ondes vocales ||I|| à côté du bouton d'envoi)
+                            // Bouton Appel Vocal Saturne (cercle noir avec 5 barres d'ondes vocales ||I||)
                             Surface(
                                 onClick = {
                                     if (isVoiceCallActive) {
+                                        isVideoCallMode = false
+                                        realtimeManager.setVideoCallMode(false)
                                         isVoiceCallMinimized = false
                                     } else {
                                         val hasPermission = ContextCompat.checkSelfPermission(
@@ -1071,6 +1162,28 @@ fun SamAiGeminiAssistantModal(
                                     }
                                 }
                             }
+
+                            // Bouton Appel Vidéo en direct (Sam AI + Caméra temps réel)
+                            Surface(
+                                onClick = openOrSwitchToVideoCall,
+                                shape = CircleShape,
+                                color = Color(0xFF1565C0),
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("btn_start_video_call_pill")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Videocam,
+                                        contentDescription = androidx.compose.ui.res.stringResource(R.string.video_call_start),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1099,38 +1212,82 @@ fun SamAiGeminiAssistantModal(
             )
         }
 
-        // Mode Appel Vocal Direct Plein Écran (la planète Saturne centrée au milieu, glissable vers le bas dans le chat)
+        // Mode Appel Vocal Saturne OU Appel Vidéo Split-Screen en direct
         if (isVoiceCallActive && !isVoiceCallMinimized) {
-            SamAiVoiceCallFullScreenOverlay(
-                callState = liveCallState,
-                isMicMuted = isLiveMicMuted,
-                activeSoundLevel = activeLiveSoundLevel,
-                userTranscript = liveUserDraft,
-                aiTranscript = liveAiDraft,
-                statusNotice = liveCallStatusNotice,
-                isNoticeError = isCallNoticeError,
-                onOrbTap = handleSaturnOrbTap,
-                onToggleMute = toggleLiveMicMute,
-                onInterruptOrSpeak = {
-                    if (isUsingFallbackRest) {
-                        if (liveCallState == VoiceCallState.USER_SPEAKING) {
-                            speechManager.stopListening()
+            if (isVideoCallMode) {
+                SamAiVideoCallFullScreenOverlay(
+                    callState = liveCallState,
+                    isMicMuted = isLiveMicMuted,
+                    activeSoundLevel = activeLiveSoundLevel,
+                    hasCameraPermission = hasCameraPermission,
+                    userTranscript = liveUserDraft,
+                    aiTranscript = liveAiDraft,
+                    statusNotice = liveCallStatusNotice,
+                    isNoticeError = isCallNoticeError,
+                    onVideoFrameCaptured = { jpegBytes ->
+                        latestVideoFrameRef.set(jpegBytes)
+                        realtimeManager.sendVideoFrame(jpegBytes)
+                    },
+                    onAvatarTap = handleSaturnOrbTap,
+                    onToggleMute = toggleLiveMicMute,
+                    onInterruptOrSpeak = {
+                        if (isUsingFallbackRest) {
+                            if (liveCallState == VoiceCallState.USER_SPEAKING) {
+                                speechManager.stopListening()
+                            } else {
+                                interruptAndResumeFallbackListening()
+                            }
                         } else {
-                            interruptAndResumeFallbackListening()
+                            when (liveCallState) {
+                                VoiceCallState.USER_SPEAKING -> realtimeManager.commitUserSpeechNow()
+                                VoiceCallState.SAM_SPEAKING, VoiceCallState.THINKING -> realtimeManager.interruptAiSpeech()
+                                else -> {}
+                            }
                         }
-                    } else {
-                        when (liveCallState) {
-                            VoiceCallState.USER_SPEAKING -> realtimeManager.commitUserSpeechNow()
-                            VoiceCallState.SAM_SPEAKING, VoiceCallState.THINKING -> realtimeManager.interruptAiSpeech()
-                            else -> {}
+                    },
+                    onSwitchToVoiceSaturn = {
+                        isVideoCallMode = false
+                        latestVideoFrameRef.set(null)
+                        realtimeManager.setVideoCallMode(false)
+                    },
+                    onRequestCameraPermission = {
+                        cameraOnlyPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    onHangUp = hangUpLiveCall
+                )
+            } else {
+                SamAiVoiceCallFullScreenOverlay(
+                    callState = liveCallState,
+                    isMicMuted = isLiveMicMuted,
+                    activeSoundLevel = activeLiveSoundLevel,
+                    userTranscript = liveUserDraft,
+                    aiTranscript = liveAiDraft,
+                    statusNotice = liveCallStatusNotice,
+                    isNoticeError = isCallNoticeError,
+                    onOrbTap = handleSaturnOrbTap,
+                    onToggleMute = toggleLiveMicMute,
+                    onInterruptOrSpeak = {
+                        if (isUsingFallbackRest) {
+                            if (liveCallState == VoiceCallState.USER_SPEAKING) {
+                                speechManager.stopListening()
+                            } else {
+                                interruptAndResumeFallbackListening()
+                            }
+                        } else {
+                            when (liveCallState) {
+                                VoiceCallState.USER_SPEAKING -> realtimeManager.commitUserSpeechNow()
+                                VoiceCallState.SAM_SPEAKING, VoiceCallState.THINKING -> realtimeManager.interruptAiSpeech()
+                                else -> {}
+                            }
                         }
-                    }
-                },
-                onMinimizeToChat = {
-                    isVoiceCallMinimized = true
-                },
-                onHangUp = hangUpLiveCall
-            )
+                    },
+                    onSwitchToVideoCall = openOrSwitchToVideoCall,
+                    onMinimizeToChat = {
+                        isVoiceCallMinimized = true
+                    },
+                    onHangUp = hangUpLiveCall
+                )
+            }
         }
     }
 }
@@ -2329,6 +2486,7 @@ fun SamAiVoiceCallFullScreenOverlay(
     onOrbTap: () -> Unit,
     onToggleMute: () -> Unit,
     onInterruptOrSpeak: () -> Unit,
+    onSwitchToVideoCall: () -> Unit = {},
     onMinimizeToChat: () -> Unit,
     onHangUp: () -> Unit
 ) {
@@ -2376,17 +2534,56 @@ fun SamAiVoiceCallFullScreenOverlay(
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = statusPillColor,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = statusLabel,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = statusPillColor,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Surface(
+                        onClick = onSwitchToVideoCall,
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFF1565C0),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_switch_to_video_call")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = androidx.compose.ui.res.stringResource(R.string.video_call_switch_to_video),
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = androidx.compose.ui.res.stringResource(R.string.video_call_video_label),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
                 }
 
                 if (!statusNotice.isNullOrBlank()) {
@@ -2580,6 +2777,7 @@ fun SamAiMinimizedSaturnBar(
     callState: VoiceCallState,
     isMicMuted: Boolean,
     onExpandToFullScreen: () -> Unit,
+    onSwitchToVideo: () -> Unit = {},
     onToggleMute: () -> Unit,
     onHangUp: () -> Unit
 ) {
@@ -2634,7 +2832,7 @@ fun SamAiMinimizedSaturnBar(
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // Planète Saturne compacte et audio-réactive dans le chat
             AudioReactiveSaturnOrb(
@@ -2664,6 +2862,30 @@ fun SamAiMinimizedSaturnBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            // Bouton Appel Vidéo rapide (cible tactile >= 48dp)
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable(onClick = onSwitchToVideo)
+                    .testTag("btn_mini_toggle_video"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF1565C0),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Videocam,
+                            contentDescription = androidx.compose.ui.res.stringResource(R.string.video_call_switch_to_video),
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
             }
 
             // Bouton Micro Mute/Unmute (cible tactile >= 48dp)

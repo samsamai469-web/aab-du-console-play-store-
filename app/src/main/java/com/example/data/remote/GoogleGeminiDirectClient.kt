@@ -74,7 +74,7 @@ data class DirectContentInput(
 )
 
 data class DirectSpeechConfig(
-    val voiceName: String = "Charon",
+    val voiceName: String = "Puck",
     val languageCode: String? = null
 )
 
@@ -114,6 +114,26 @@ class DirectGeminiLiveSession internal constructor(
                     put("mimeType", mimeType)
                     put("data", Base64.encodeToString(pcmBytes, Base64.NO_WRAP))
                 }
+            }
+        }
+        return webSocket.send(payload.toString())
+    }
+
+    fun sendVideoFrameRealtime(jpegBytes: ByteArray, mimeType: String = "image/jpeg"): Boolean {
+        if (jpegBytes.isEmpty()) return true
+        val payload = buildJsonObject {
+            putJsonObject("realtimeInput") {
+                put(
+                    "mediaChunks",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("mimeType", mimeType)
+                                put("data", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                            }
+                        )
+                    }
+                )
             }
         }
         return webSocket.send(payload.toString())
@@ -547,7 +567,7 @@ object GoogleGeminiDirectClient {
         apiKey: String,
         model: String,
         systemInstruction: String,
-        voiceName: String = "Charon",
+        voiceName: String = "Puck",
         enableGoogleSearch: Boolean = false,
         setupTimeoutMs: Long = 8_000L
     ): DirectGeminiLiveSession = withContext(Dispatchers.IO) {

@@ -70,13 +70,13 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     private val activeSpeechGeneration = AtomicLong(0L)
 
     companion object {
-        // Modèles Google Gemini TTS officiels via API directe Google (voix masculine naturelle "Charon")
+        // Modèles Google Gemini TTS officiels via API directe Google (voix masculine jeune et naturelle "Puck")
         private const val PRIMARY_TTS_MODEL = "gemini-3.8-flash-tts"
         private const val SECONDARY_TTS_MODEL = "gemini-3.8-flash-lite-tts"
         private const val TERTIARY_TTS_MODEL = "gemini-3.1-flash-tts-preview"
         private const val FALLBACK_TTS_MODEL = "gemini-2.5-flash-preview-tts"
-        private const val UNIFIED_GOOGLE_MALE_VOICE = "Charon"
-        private const val CACHE_PREFIX = "sam_tts_google_v10_"
+        private const val UNIFIED_GOOGLE_MALE_VOICE = "Puck"
+        private const val CACHE_PREFIX = "sam_tts_google_v11_"
         private const val FIRST_CHUNK_TIMEOUT_MS = 10_500L
         private const val PER_MODEL_FIRST_CHUNK_TIMEOUT_MS = 2_400L
         private const val INTER_CHUNK_STALL_TIMEOUT_MS = 4_000L
@@ -793,7 +793,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             try {
                 tts?.language = Locale.FRENCH
-                tts?.setPitch(0.98f)
+                tts?.setPitch(1.02f)
                 tts?.setSpeechRate(1.0f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -1783,7 +1783,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
 
             val naturalSpeed = computeNaturalSpeed(rate)
             tts?.setSpeechRate(naturalSpeed)
-            tts?.setPitch(0.98f)
+            tts?.setPitch(1.02f)
 
             val params = android.os.Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)

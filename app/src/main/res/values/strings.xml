@@ -1,4 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Sam AI</string>
+    <string name="video_call_start">Appel vidéo avec Sam AI</string>
+    <string name="video_call_saturn_label">Vocal Saturne</string>
+    <string name="video_call_switch_to_saturn">Passer en appel vocal Saturne</string>
+    <string name="video_call_switch_to_video">Passer en appel vidéo</string>
+    <string name="video_call_video_label">Vidéo</string>
+    <string name="video_call_mic_muted">Micro coupé</string>
+    <string name="video_call_connecting">Connexion vidéo en direct...</string>
+    <string name="video_call_sam_speaking">Sam AI vous parle...</string>
+    <string name="video_call_sam_thinking">Sam AI réfléchit...</string>
+    <string name="video_call_sam_resting">Sam AI se repose...</string>
+    <string name="video_call_startup_greeting">Sam AI vous salue...</string>
+    <string name="video_call_listening">Appel vidéo actif • Parlez ou montrez</string>
+    <string name="video_call_toggle_mic">Couper ou activer le micro</string>
+    <string name="video_call_switch_camera">Changer de caméra avant ou arrière</string>
+    <string name="video_call_hang_up">Raccrocher l\'appel vidéo</string>
+    <string name="video_call_toggle_torch">Allumer ou éteindre la lampe torche</string>
+    <string name="video_call_interrupt_or_speak">Interrompre ou parler maintenant</string>
+    <string name="video_call_avatar_description">Sam AI en appel vidéo</string>
+    <string name="video_call_camera_back">Caméra arrière</string>
+    <string name="video_call_camera_front">Caméra frontale</string>
+    <string name="video_call_torch_on">Torche allumée</string>
+    <string name="video_call_camera_permission_needed">Autorisez la caméra pour que Sam AI puisse voir en direct.</string>
+    <string name="video_call_enable_camera">Activer la caméra</string>
 </resources>

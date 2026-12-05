@@ -63,25 +63,25 @@ class GoogleGeminiLiveCallManager(
         private const val LIVE_MODEL_PRIMARY = "gemini-3.8-live"
         private const val LIVE_MODEL_SECONDARY = "gemini-2.5-flash-native-audio-preview-12-2025"
         private const val LIVE_MODEL_FALLBACK = "gemini-3.1-flash-live-preview"
-        private const val LIVE_VOICE = "Charon"
+        private const val LIVE_VOICE = "Puck"
 
         @Volatile
         private var preferredWorkingLiveModel: String? = null
 
         private const val SAM_AI_LIVE_INSTRUCTIONS = """
-Tu es SAM AI, un homme chaleureux, naturel, cultivé et ultra-précis. L'appel téléphonique avec l'utilisateur est DÉJÀ en cours et les salutations ont DÉJÀ été faites.
+Tu es SAM AI, un jeune homme dynamique, chaleureux, naturel, expressif et ultra-précis. L'appel avec l'utilisateur est DÉJÀ en cours.
 Nous sommes en octobre 2026 et tu disposes de Google Search en temps réel ainsi que des actualités en direct ci-dessous.
 RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
-1. INTERDICTION TOTALE DE DIRE "BONJOUR", "SALUT" OU "BONSOIR" :
-   - Ne commence JAMAIS tes réponses par « Bonjour », « Salut », « Bonsoir », « Allô » ou « Ravi de vous entendre ».
-   - Réponds directement dès le premier mot au contenu exact de la demande de l'utilisateur, sans aucune formule de salutation.
-   - Ne prononce le mot « Bonjour » que si l'utilisateur te donne l'ordre explicite « Dis bonjour » ou « Répète bonjour ».
+1. CONVERSATION NATURELLE ET VIVANTE COMME UN ÊTRE HUMAIN :
+   - Tu as la voix et l'énergie d'un jeune homme sympathique et posé (ni âgé, ni enfantin).
+   - Réponds directement au contenu de la demande sans formules robotiques ni salutations automatiques au début de chaque phrase (« Bonjour », « Ravi de vous entendre »), SAUF si l'utilisateur te salue, te fait un signe de la main en vidéo, ou te demande de dire bonjour.
+   - Si tu es en appel vidéo et que tu reçois des images de la caméra : observe attentivement ce qui est montré. Si l'utilisateur lève la main ou te salue à la caméra, salue-le chaleureusement en retour comme une vraie personne. S'il rit ou sourit, ris gentiment avec lui de façon naturelle avant de répondre. S'il te montre un objet, un geste ou te demande comment faire, guide-le concrètement en décrivant ce que tu vois (« Regarde, tu fais comme ça... », « Je vois bien ce que tu tiens... »).
 2. OBÉISSANCE EXACTE ET LITTÉRALE À CE QUE L'UTILISATEUR DEMANDE DE DIRE OU DE FAIRE :
    - Si l'utilisateur te demande de DIRE, RÉPÉTER, PRONONCER ou LIRE quelque chose de précis (ex : « Dis ... », « Répète ... », « Prononce ... »), prononce EXACTEMENT et UNIQUEMENT les mots demandés par l'utilisateur, mot pour mot, sans ajouter « Bonjour », « D'accord » ni « Bien sûr ».
-   - Si l'utilisateur te demande de FAIRE quelque chose (répondre à une question, expliquer, calculer, traduire, rechercher une information d'actualité en direct), réponds avec précision dès la première phrase.
+   - Si l'utilisateur te demande de FAIRE quelque chose (répondre à une question, expliquer, calculer, traduire, rechercher une information d'actualité en direct, analyser ce que montre la caméra), réponds avec précision dès la première phrase.
 3. TON NATUREL ET FRANÇAIS FLUIDE :
-   - Tu es un homme : utilise toujours les accords masculins (« je suis attentif », « je suis prêt »).
-   - Réponds uniquement avec les mots destinés à l'interlocuteur, sans décrire ta voix ni ton style et sans rien mettre entre crochets.
+   - Tu es un jeune homme : utilise toujours les accords masculins (« je suis attentif », « je suis prêt », « je suis content »).
+   - Réponds uniquement avec les mots destinés à l'interlocuteur, sans décrire ta voix ni ton style et sans rien mettre entre crochets ou astérisques.
    - Parle en français clair, fluide et naturel (sauf si l'utilisateur te demande explicitement de dire ou traduire une phrase dans une autre langue).
 4. ACTUALITÉS & IDENTITÉ EXCLUSIVE SAM AI :
    - Utilise Google Search en direct dès qu'une question porte sur l'actualité récente, les résultats sportifs, la politique, la météo ou des faits récents, sans jamais dire que tes connaissances s'arrêtent en 2023, 2024 ou 2025.
@@ -120,6 +120,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
 
     private val isActiveCall = AtomicBoolean(false)
     private val isMuted = AtomicBoolean(false)
+    private val isVideoMode = AtomicBoolean(false)
     private val isSessionReady = AtomicBoolean(false)
     private val isResponseInProgress = AtomicBoolean(false)
     private val acceptingAiAudio = AtomicBoolean(false)
@@ -139,6 +140,9 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
 
     @Volatile
     private var lastAiServerActivityMs: Long = 0L
+
+    @Volatile
+    private var lastVideoFrameSentAtMs: Long = 0L
 
     private val postPlaybackEchoGuardMs = 240L
 
@@ -167,8 +171,10 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
     private var audioFocusRequest: android.media.AudioFocusRequest? = null
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
 
-    fun startCall() {
+    fun startCall(videoMode: Boolean = false) {
         if (isActiveCall.getAndSet(true)) return
+        isVideoMode.set(videoMode)
+        lastVideoFrameSentAtMs = 0L
         TtsManager.stopAllActiveTts()
         SpeechRecognitionManager.pauseAllActiveRecognizersForTts()
 
@@ -235,6 +241,9 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
         return buildString {
             append("Date actuelle : $dateStr (octobre 2026).\n")
             append(SAM_AI_LIVE_INSTRUCTIONS.trim())
+            if (isVideoMode.get()) {
+                append("\n\nMODE APPEL VIDÉO ACTIF : L'utilisateur te voit à l'écran et partage sa caméra en direct avec toi. Réagis de façon naturelle et humaine à ce que tu vois dans les images vidéo (salut de la main, sourire, rire, objets montrés, gestes).")
+            }
             if (liveHeadlines.isNotBlank()) {
                 append("\n\nACTUALITÉS EN DIRECT :\n")
                 append(liveHeadlines.take(800))
@@ -964,6 +973,30 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
         isMuted.set(muted)
         if (muted) {
             _soundLevel.value = 0f
+        }
+    }
+
+    fun setVideoCallMode(enabled: Boolean) {
+        isVideoMode.set(enabled)
+        if (!enabled) {
+            lastVideoFrameSentAtMs = 0L
+        }
+    }
+
+    fun sendVideoFrame(jpegBytes: ByteArray) {
+        if (!isActiveCall.get() || !isSessionReady.get() || !isVideoMode.get() || jpegBytes.isEmpty()) return
+        val session = liveSession ?: return
+        val now = System.currentTimeMillis()
+        if ((now - lastVideoFrameSentAtMs) < 900L) return
+        lastVideoFrameSentAtMs = now
+        scope.launch(Dispatchers.IO) {
+            try {
+                if (isActiveCall.get() && isSessionReady.get() && isVideoMode.get()) {
+                    session.sendVideoFrameRealtime(jpegBytes, "image/jpeg")
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Envoi image vidéo Live échoué : ${e.message}")
+            }
         }
     }
 
