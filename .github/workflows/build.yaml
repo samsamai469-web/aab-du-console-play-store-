@@ -60,6 +60,7 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
+          SIMLI_API_KEY: ${{ secrets.SIMLI_API_KEY }}
 
         run: |
           set -euo pipefail
@@ -96,6 +97,7 @@ jobs:
           check_secret RESEND_API_KEY "${RESEND_API_KEY:-}" no || ERROR=1
           check_secret GOOGLE_CLIENT_SECRET "${GOOGLE_CLIENT_SECRET:-}" no || ERROR=1
           check_secret HUGGINGFACE_API_KEY "${HUGGINGFACE_API_KEY:-}" no || ERROR=1
+          check_secret SIMLI_API_KEY "${SIMLI_API_KEY:-}" no || ERROR=1
 
           if [ "$ERROR" -ne 0 ]; then
             echo "::error::Un ou plusieurs secrets obligatoires sont absents."
@@ -241,6 +243,7 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
+          SIMLI_API_KEY: ${{ secrets.SIMLI_API_KEY }}
 
           KEYSTORE_PATH: ${{ github.workspace }}/app/release.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -269,6 +272,9 @@ jobs:
             fi
             if [ -n "${HUGGINGFACE_API_KEY:-}" ]; then
               printf 'HUGGINGFACE_API_KEY=%s\n' "$HUGGINGFACE_API_KEY"
+            fi
+            if [ -n "${SIMLI_API_KEY:-}" ]; then
+              printf 'SIMLI_API_KEY=%s\n' "$SIMLI_API_KEY"
             fi
           } > .env
 
