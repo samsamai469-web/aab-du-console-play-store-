@@ -24,4 +24,7 @@
     <string name="video_call_torch_on">Torche allumée</string>
     <string name="video_call_camera_permission_needed">Autorisez la caméra pour que Sam AI puisse voir en direct.</string>
     <string name="video_call_enable_camera">Activer la caméra</string>
+    <string name="video_call_simli_connecting">Connexion avatar vidéo en direct...</string>
+    <string name="video_call_simli_live">Sara en direct</string>
+    <string name="video_call_simli_key_needed">Ajoutez SIMLI_API_KEY dans Secrets pour activer l\'avatar vidéo en direct.</string>
 </resources>

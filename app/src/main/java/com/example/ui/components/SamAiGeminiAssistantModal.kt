@@ -278,6 +278,11 @@ fun SamAiGeminiAssistantModal(
 
     val startFallbackListening = rememberUpdatedState { listenFallbackTurn() }
 
+    val simliManager = remember { com.example.util.SimliVideoAvatarManager(context) }
+    val simliState by simliManager.state.collectAsState()
+    val simliVideoTrack by simliManager.remoteVideoTrack.collectAsState()
+    val simliErrorNotice by simliManager.errorNotice.collectAsState()
+
     val realtimeManager = remember {
         lateinit var manager: com.example.util.GoogleGeminiLiveCallManager
         manager = com.example.util.GoogleGeminiLiveCallManager(
@@ -315,9 +320,28 @@ fun SamAiGeminiAssistantModal(
                         }
                     }, 220L)
                 }
+            },
+            onAiAudioPcm24k = { pcm24k ->
+                if (isVideoCallMode) {
+                    simliManager.sendGeminiPcm24k(pcm24k)
+                }
+            },
+            isExternalAvatarAudioActive = {
+                isVideoCallMode && simliManager.isStreamingAudioReady()
+            },
+            onInterruptExternalAvatar = {
+                simliManager.skipPendingAudio()
             }
         )
         manager
+    }
+
+    LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized) {
+        if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized) {
+            simliManager.start()
+        } else {
+            simliManager.stop()
+        }
     }
 
     val realtimeCallState by realtimeManager.callState.collectAsState()
@@ -434,6 +458,7 @@ fun SamAiGeminiAssistantModal(
         isCallNoticeError = false
         realtimeManager.setVideoCallMode(false)
         realtimeManager.stopCall()
+        simliManager.stop()
         speechManager.reset()
         ttsManager.stop()
     }
@@ -604,6 +629,7 @@ fun SamAiGeminiAssistantModal(
     DisposableEffect(Unit) {
         onDispose {
             hangUpLiveCall()
+            simliManager.release()
             viewModel.clearSamAiChat(deleteFromFirebase = true)
         }
     }
@@ -1224,9 +1250,13 @@ fun SamAiGeminiAssistantModal(
                     aiTranscript = liveAiDraft,
                     statusNotice = liveCallStatusNotice,
                     isNoticeError = isCallNoticeError,
-                    onVideoFrameCaptured = { jpegBytes ->
+                    simliState = simliState,
+                    simliVideoTrack = simliVideoTrack,
+                    simliEglContext = simliManager.getEglContext(),
+                    simliErrorNotice = simliErrorNotice,
+                    onVideoFrameCaptured = { jpegBytes, motionScore ->
                         latestVideoFrameRef.set(jpegBytes)
-                        realtimeManager.sendVideoFrame(jpegBytes)
+                        realtimeManager.sendVideoFrame(jpegBytes, motionScore)
                     },
                     onAvatarTap = handleSaturnOrbTap,
                     onToggleMute = toggleLiveMicMute,
@@ -1248,6 +1278,7 @@ fun SamAiGeminiAssistantModal(
                     onSwitchToVoiceSaturn = {
                         isVideoCallMode = false
                         latestVideoFrameRef.set(null)
+                        simliManager.stop()
                         realtimeManager.setVideoCallMode(false)
                     },
                     onRequestCameraPermission = {

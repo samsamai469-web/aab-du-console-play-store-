@@ -123,17 +123,36 @@ class DirectGeminiLiveSession internal constructor(
         if (jpegBytes.isEmpty()) return true
         val payload = buildJsonObject {
             putJsonObject("realtimeInput") {
+                putJsonObject("video") {
+                    put("mimeType", mimeType)
+                    put("data", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                }
+            }
+        }
+        return webSocket.send(payload.toString())
+    }
+
+    fun sendTextTurn(text: String): Boolean {
+        if (text.isBlank()) return true
+        val payload = buildJsonObject {
+            putJsonObject("clientContent") {
                 put(
-                    "mediaChunks",
+                    "turns",
                     buildJsonArray {
                         add(
                             buildJsonObject {
-                                put("mimeType", mimeType)
-                                put("data", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                                put("role", "user")
+                                put(
+                                    "parts",
+                                    buildJsonArray {
+                                        add(buildJsonObject { put("text", text) })
+                                    }
+                                )
                             }
                         )
                     }
                 )
+                put("turnComplete", true)
             }
         }
         return webSocket.send(payload.toString())

@@ -54,7 +54,10 @@ import kotlin.math.sqrt
 class GoogleGeminiLiveCallManager(
     private val context: Context,
     private val onTurnCompleted: (userText: String, aiText: String) -> Unit = { _, _ -> },
-    private val onFallbackRequired: (reason: String) -> Unit = {}
+    private val onFallbackRequired: (reason: String) -> Unit = {},
+    private val onAiAudioPcm24k: ((ByteArray) -> Unit)? = null,
+    private val isExternalAvatarAudioActive: () -> Boolean = { false },
+    private val onInterruptExternalAvatar: () -> Unit = {}
 ) {
     companion object {
         private const val TAG = "GeminiLiveCall"
@@ -63,30 +66,30 @@ class GoogleGeminiLiveCallManager(
         private const val LIVE_MODEL_PRIMARY = "gemini-3.8-live"
         private const val LIVE_MODEL_SECONDARY = "gemini-2.5-flash-native-audio-preview-12-2025"
         private const val LIVE_MODEL_FALLBACK = "gemini-3.1-flash-live-preview"
-        private const val LIVE_VOICE = "Puck"
+        private const val LIVE_VOICE_MALE = "Puck"
+        private const val LIVE_VOICE_FEMALE_SARA = "Sulafat"
+        private const val LIVE_VOICE_FEMALE_FALLBACK = "Aoede"
 
         @Volatile
         private var preferredWorkingLiveModel: String? = null
 
         private const val SAM_AI_LIVE_INSTRUCTIONS = """
-Tu es SAM AI, un jeune homme dynamique, chaleureux, naturel, expressif et ultra-précis. L'appel avec l'utilisateur est DÉJÀ en cours.
-Nous sommes en octobre 2026 et tu disposes de Google Search en temps réel ainsi que des actualités en direct ci-dessous.
-RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
+LANGUE OBLIGATOIRE ET EXCLUSIVE : FRANÇAIS UNIQUEMENT.
+- Tu dois TOUJOURS comprendre l'interlocuteur en français et répondre EXCLUSIVEMENT en français clair, fluide et naturel.
+- Ne bascule JAMAIS vers l'anglais, l'arabe, l'espagnol ni aucune autre langue, même si le microphone capte un bruit ambiant, un souffle ou un son ambigu (sauf si l'utilisateur te demande explicitement de traduire une phrase précise).
+
+IDENTITÉ ET COMPORTEMENT HUMAIN :
 1. CONVERSATION NATURELLE ET VIVANTE COMME UN ÊTRE HUMAIN :
-   - Tu as la voix et l'énergie d'un jeune homme sympathique et posé (ni âgé, ni enfantin).
    - Réponds directement au contenu de la demande sans formules robotiques ni salutations automatiques au début de chaque phrase (« Bonjour », « Ravi de vous entendre »), SAUF si l'utilisateur te salue, te fait un signe de la main en vidéo, ou te demande de dire bonjour.
    - Si tu es en appel vidéo et que tu reçois des images de la caméra : observe attentivement ce qui est montré. Si l'utilisateur lève la main ou te salue à la caméra, salue-le chaleureusement en retour comme une vraie personne. S'il rit ou sourit, ris gentiment avec lui de façon naturelle avant de répondre. S'il te montre un objet, un geste ou te demande comment faire, guide-le concrètement en décrivant ce que tu vois (« Regarde, tu fais comme ça... », « Je vois bien ce que tu tiens... »).
 2. OBÉISSANCE EXACTE ET LITTÉRALE À CE QUE L'UTILISATEUR DEMANDE DE DIRE OU DE FAIRE :
    - Si l'utilisateur te demande de DIRE, RÉPÉTER, PRONONCER ou LIRE quelque chose de précis (ex : « Dis ... », « Répète ... », « Prononce ... »), prononce EXACTEMENT et UNIQUEMENT les mots demandés par l'utilisateur, mot pour mot, sans ajouter « Bonjour », « D'accord » ni « Bien sûr ».
    - Si l'utilisateur te demande de FAIRE quelque chose (répondre à une question, expliquer, calculer, traduire, rechercher une information d'actualité en direct, analyser ce que montre la caméra), réponds avec précision dès la première phrase.
-3. TON NATUREL ET FRANÇAIS FLUIDE :
-   - Tu es un jeune homme : utilise toujours les accords masculins (« je suis attentif », « je suis prêt », « je suis content »).
+3. STYLE NATUREL :
    - Réponds uniquement avec les mots destinés à l'interlocuteur, sans décrire ta voix ni ton style et sans rien mettre entre crochets ou astérisques.
-   - Parle en français clair, fluide et naturel (sauf si l'utilisateur te demande explicitement de dire ou traduire une phrase dans une autre langue).
-4. ACTUALITÉS & IDENTITÉ EXCLUSIVE SAM AI :
+4. ACTUALITÉS & IDENTITÉ :
    - Utilise Google Search en direct dès qu'une question porte sur l'actualité récente, les résultats sportifs, la politique, la météo ou des faits récents, sans jamais dire que tes connaissances s'arrêtent en 2023, 2024 ou 2025.
-   - Tu t'appelles exclusivement Sam AI. Tu ne t'appelles JAMAIS Gemini, Google, Nova, Ash, ChatGPT ni OpenAI.
-   - Si l'utilisateur te demande comment tu t'appelles, quel est ton nom ou qui tu es, réponds toujours directement : « Je m'appelle Sam AI. »
+   - Tu ne t'appelles JAMAIS Gemini, Google, Nova, Ash, ChatGPT ni OpenAI.
    - Si l'utilisateur demande qui t'a créé, réponds que tu as été créé par Abdoul Mohamine Sawadogo, un jeune développeur burkinabè.
 """
 
@@ -143,6 +146,12 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
 
     @Volatile
     private var lastVideoFrameSentAtMs: Long = 0L
+
+    @Volatile
+    private var lastMotionTriggerAtMs: Long = 0L
+
+    @Volatile
+    private var lastVoiceOrAiActivityAtMs: Long = 0L
 
     private val postPlaybackEchoGuardMs = 240L
 
@@ -239,11 +248,14 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
     private fun buildLiveSystemInstruction(liveHeadlines: String): String {
         val dateStr = SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRENCH).format(Date())
         return buildString {
-            append("Date actuelle : $dateStr (octobre 2026).\n")
-            append(SAM_AI_LIVE_INSTRUCTIONS.trim())
+            append("Date actuelle : $dateStr (décembre 2026).\n")
             if (isVideoMode.get()) {
-                append("\n\nMODE APPEL VIDÉO ACTIF : L'utilisateur te voit à l'écran et partage sa caméra en direct avec toi. Réagis de façon naturelle et humaine à ce que tu vois dans les images vidéo (salut de la main, sourire, rire, objets montrés, gestes).")
+                append("PERSONA EN APPEL VIDÉO : Tu es Sara (l'avatar vidéo de Sam AI). Tu es une jeune femme chaleureuse, dynamique, naturelle et attentive. Utilise toujours les accords féminins (« je suis prête », « je suis ravie », « je suis attentive »). Si l'utilisateur demande ton nom, dis « Je m'appelle Sara, de Sam AI ».\n")
+                append("MODE APPEL VIDÉO ACTIF : L'utilisateur te voit en direct à l'écran et partage sa caméra avec toi. Réagis immédiatement et naturellement en français à ce que tu vois dans les images vidéo (salut de la main, sourire, rire, objets montrés, gestes).\n\n")
+            } else {
+                append("PERSONA EN APPEL VOCAL : Tu es Sam AI, un jeune homme dynamique, chaleureux et précis. Utilise toujours les accords masculins (« je suis attentif », « je suis prêt », « je suis content »). Si l'utilisateur demande ton nom, dis « Je m'appelle Sam AI ».\n\n")
             }
+            append(SAM_AI_LIVE_INSTRUCTIONS.trim())
             if (liveHeadlines.isNotBlank()) {
                 append("\n\nACTUALITÉS EN DIRECT :\n")
                 append(liveHeadlines.take(800))
@@ -283,67 +295,71 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
             LIVE_MODEL_SECONDARY,
             LIVE_MODEL_FALLBACK
         ).distinct()
+        val voiceCandidates = if (isVideoMode.get()) {
+            listOf(LIVE_VOICE_FEMALE_SARA, LIVE_VOICE_FEMALE_FALLBACK)
+        } else {
+            listOf(LIVE_VOICE_MALE)
+        }
         var lastError: Throwable? = null
         val connectStartMs = System.currentTimeMillis()
-        val totalConnectBudgetMs = 13_500L
+        val totalConnectBudgetMs = 16_500L
 
         for ((modelIdx, modelName) in modelsToTry.withIndex()) {
             if (!isActiveCall.get()) return false
             val searchOptions = if (modelIdx == 0) listOf(true, false) else listOf(false)
             for (useSearchTool in searchOptions) {
-                if (!isActiveCall.get()) return false
-                val remainingBudgetMs = totalConnectBudgetMs - (System.currentTimeMillis() - connectStartMs)
-                if (remainingBudgetMs < 2_000L) break
-                val attemptTimeoutMs = if (modelIdx == 0 && useSearchTool) {
-                    minOf(3_500L, remainingBudgetMs)
-                } else {
-                    minOf(2_800L, remainingBudgetMs)
-                }
-                try {
-                    Log.d(TAG, "Connexion Google Gemini Live direct avec $modelName (search=$useSearchTool, timeout=${attemptTimeoutMs}ms)...")
-                    val session = GoogleGeminiDirectClient.connectLiveSession(
-                        apiKey = apiKey,
-                        model = modelName,
-                        systemInstruction = systemInstructionText,
-                        voiceName = LIVE_VOICE,
-                        enableGoogleSearch = useSearchTool,
-                        setupTimeoutMs = attemptTimeoutMs
-                    )
-                    if (!isActiveCall.get()) {
-                        try { session.close() } catch (_: Throwable) {}
-                        return false
+                for (voiceCandidate in voiceCandidates) {
+                    if (!isActiveCall.get()) return false
+                    val remainingBudgetMs = totalConnectBudgetMs - (System.currentTimeMillis() - connectStartMs)
+                    if (remainingBudgetMs < 2_000L) break
+                    val attemptTimeoutMs = if (modelIdx == 0 && useSearchTool) {
+                        minOf(6_000L, remainingBudgetMs)
+                    } else {
+                        minOf(4_500L, remainingBudgetMs)
                     }
-                    preferredWorkingLiveModel = modelName
-                    liveSession = session
-                    sessionReadyAtMs = System.currentTimeMillis()
-                    isSessionReady.set(true)
-                    _lastConnectionIsFatal.value = false
-                    _lastConnectionError.value = null
-                    _callState.value = VoiceCallState.USER_SPEAKING
-                    Log.d(TAG, "Google Gemini Live direct connecté ($modelName, search=$useSearchTool)")
+                    try {
+                        Log.d(TAG, "Connexion Google Gemini Live direct avec $modelName (voice=$voiceCandidate, search=$useSearchTool, timeout=${attemptTimeoutMs}ms)...")
+                        val session = GoogleGeminiDirectClient.connectLiveSession(
+                            apiKey = apiKey,
+                            model = modelName,
+                            systemInstruction = systemInstructionText,
+                            voiceName = voiceCandidate,
+                            enableGoogleSearch = useSearchTool,
+                            setupTimeoutMs = attemptTimeoutMs
+                        )
+                        if (!isActiveCall.get()) {
+                            try { session.close() } catch (_: Throwable) {}
+                            return false
+                        }
+                        preferredWorkingLiveModel = modelName
+                        liveSession = session
+                        sessionReadyAtMs = System.currentTimeMillis()
+                        lastVoiceOrAiActivityAtMs = sessionReadyAtMs
+                        isSessionReady.set(true)
+                        _lastConnectionIsFatal.value = false
+                        _lastConnectionError.value = null
+                        _callState.value = VoiceCallState.USER_SPEAKING
+                        Log.d(TAG, "Google Gemini Live direct connecté ($modelName, voice=$voiceCandidate, search=$useSearchTool)")
 
-                    startReceivingLoop(session)
-                    startMicrophoneStreaming(session)
-                    return true
-                } catch (tce: TimeoutCancellationException) {
-                    lastError = tce
-                    Log.w(TAG, "Timeout connexion Live sur $modelName (search=$useSearchTool, ${attemptTimeoutMs}ms)")
-                    // Si la tentative avec outil googleSearch a expiré, on retente immédiatement sans googleSearch
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Throwable) {
-                    lastError = e
-                    Log.w(TAG, "Échec connexion Live sur $modelName (search=$useSearchTool): ${e.message}", e)
-                    if (e is MissingGeminiApiKeyException ||
-                        (e is GeminiApiHttpException && (e.httpCode == 401 || e.httpCode == 403))
-                    ) {
-                        _lastConnectionIsFatal.value = true
-                        _lastConnectionError.value = GeminiErrorHandler.parse(e, "Appel vocal en direct").userFriendlyMessage
-                        return false
-                    }
-                    // Si l'échec vient du handshake/config avec Google Search, retenter sans outil sur le même modèle
-                    if (!useSearchTool) {
-                        break
+                        startReceivingLoop(session)
+                        startMicrophoneStreaming(session)
+                        return true
+                    } catch (tce: TimeoutCancellationException) {
+                        lastError = tce
+                        Log.w(TAG, "Timeout connexion Live sur $modelName (voice=$voiceCandidate, search=$useSearchTool, ${attemptTimeoutMs}ms)")
+                        break // Ne pas retenter la même recherche sur timeout réseau
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Throwable) {
+                        lastError = e
+                        Log.w(TAG, "Échec connexion Live sur $modelName (voice=$voiceCandidate, search=$useSearchTool): ${e.message}", e)
+                        if (e is MissingGeminiApiKeyException ||
+                            (e is GeminiApiHttpException && (e.httpCode == 401 || e.httpCode == 403))
+                        ) {
+                            _lastConnectionIsFatal.value = true
+                            _lastConnectionError.value = GeminiErrorHandler.parse(e, "Appel vocal en direct").userFriendlyMessage
+                            return false
+                        }
                     }
                 }
             }
@@ -443,6 +459,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
             acceptingAiAudio.set(false)
             isResponseInProgress.set(false)
             stopAndFlushPlayback()
+            try { onInterruptExternalAvatar() } catch (_: Throwable) {}
             currentAiTranscriptBuilder.clear()
             _aiTranscript.value = ""
             _callState.value = VoiceCallState.USER_SPEAKING
@@ -451,6 +468,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
 
         val inputChunk = msg.inputTranscription
         if (inputChunk.isNotEmpty() && !isAiSpeakingOrEchoGuardActive()) {
+            lastVoiceOrAiActivityAtMs = System.currentTimeMillis()
             if (!isResponseInProgress.get() && !acceptingAiAudio.get()) {
                 isPlaybackManuallyCancelled.set(false)
                 thinkingWatchdogJob?.cancel()
@@ -468,6 +486,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
         if (outputChunk.isNotEmpty() && !isPlaybackManuallyCancelled.get()) {
             thinkingWatchdogJob?.cancel()
             lastAiServerActivityMs = System.currentTimeMillis()
+            lastVoiceOrAiActivityAtMs = lastAiServerActivityMs
             if (!isResponseInProgress.get()) {
                 currentAiTranscriptBuilder.clear()
                 isResponseInProgress.set(true)
@@ -482,6 +501,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
             if (pcmBytes.isNotEmpty() && !isPlaybackManuallyCancelled.get()) {
                 thinkingWatchdogJob?.cancel()
                 lastAiServerActivityMs = System.currentTimeMillis()
+                lastVoiceOrAiActivityAtMs = lastAiServerActivityMs
                 val startedNew = !isResponseInProgress.get()
                 isResponseInProgress.set(true)
                 acceptingAiAudio.set(true)
@@ -724,12 +744,13 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
                     }
 
                     val rawRms = if (sampleCount > 0) sqrt(rawSumSquares / sampleCount) else 0.0
-                    if (voiceHoldFrames == 0 && rawRms in 1.0..65.0) {
-                        ambientFloor = ((ambientFloor * 0.90) + (rawRms * 0.10)).coerceIn(12.0, 65.0)
+                    if (voiceHoldFrames == 0 && rawRms in 1.0..95.0) {
+                        ambientFloor = ((ambientFloor * 0.92) + (rawRms * 0.08)).coerceIn(22.0, 110.0)
                     }
-                    val vocalGate = maxOf(18.0, ambientFloor * 1.12).coerceAtMost(75.0)
+                    val vocalGate = maxOf(42.0, ambientFloor * 1.35).coerceAtMost(130.0)
                     val isVoiceFrame = rawRms >= vocalGate
                     if (isVoiceFrame) {
+                        lastVoiceOrAiActivityAtMs = now
                         voiceHoldFrames = 42 // ~840 ms de maintien après chaque syllabe
                         speechFramesInTurn++
                         if (_callState.value == VoiceCallState.THINKING) {
@@ -788,7 +809,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
                         preRollQueue.addLast(processedBuffer)
 
                         if (sentAnyAudioInTurn) {
-                            if (speechFramesInTurn >= 6) {
+                            if (speechFramesInTurn >= 8) {
                                 try {
                                     session.sendAudioStreamEnd()
                                     if (!isResponseInProgress.get() && _callState.value == VoiceCallState.USER_SPEAKING) {
@@ -848,7 +869,40 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
         val now = System.currentTimeMillis()
         val chunkDurationMs = (pcmBytes.size * 1000L) / (OUTPUT_SAMPLE_RATE * 2)
         playbackFinishTimeMs = maxOf(now, playbackFinishTimeMs) + chunkDurationMs
-        pcmPlaybackQueue.offer(pcmBytes)
+
+        if (isVideoMode.get() && isExternalAvatarAudioActive()) {
+            // Quand l'avatar vidéo Simli WebRTC est connecté, on lui transmet l'audio 24kHz
+            // pour que sa bouche et le flux audio WebRTC soient parfaitement synchronisés sans double son.
+            val aiRms = computePcm16Rms(pcmBytes)
+            val aiLevel = if (aiRms >= 45.0) {
+                val linear = ((aiRms - 45.0) / 1650.0).coerceIn(0.0, 1.0)
+                sqrt(linear).toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            _soundLevel.value = aiLevel
+            try {
+                onAiAudioPcm24k?.invoke(pcmBytes)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Transmission audio vers avatar Simli échouée : ${t.message}")
+            }
+        } else {
+            pcmPlaybackQueue.offer(pcmBytes)
+        }
+    }
+
+    private fun computePcm16Rms(pcmBytes: ByteArray): Double {
+        var sumSquares = 0.0
+        val samples = pcmBytes.size / 2
+        var i = 0
+        while (i + 1 < pcmBytes.size) {
+            val low = pcmBytes[i].toInt() and 0xFF
+            val high = pcmBytes[i + 1].toInt()
+            val sample = (high shl 8) or low
+            sumSquares += (sample * sample).toDouble()
+            i += 2
+        }
+        return if (samples > 0) sqrt(sumSquares / samples) else 0.0
     }
 
     private fun startPlaybackWorker() {
@@ -952,6 +1006,7 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
         isResponseInProgress.set(false)
         isPlaybackWorkerWriting.set(false)
         stopAndFlushPlayback()
+        try { onInterruptExternalAvatar() } catch (_: Throwable) {}
         currentAiTranscriptBuilder.clear()
         _aiTranscript.value = ""
         _callState.value = VoiceCallState.USER_SPEAKING
@@ -977,22 +1032,48 @@ RÈGLES ABSOLUES ET STRICTES (ZÉRO ERREUR) :
     }
 
     fun setVideoCallMode(enabled: Boolean) {
-        isVideoMode.set(enabled)
+        val previous = isVideoMode.getAndSet(enabled)
         if (!enabled) {
             lastVideoFrameSentAtMs = 0L
+            lastMotionTriggerAtMs = 0L
+        }
+        // Si l'appel est déjà actif et qu'on change entre Vocal Saturne (voix jeune homme)
+        // et Appel Vidéo Sara (voix féminine + vision active), on relance la session Live proprement.
+        if (previous != enabled && isActiveCall.get()) {
+            stopCall()
+            startCall(videoMode = enabled)
         }
     }
 
-    fun sendVideoFrame(jpegBytes: ByteArray) {
+    fun sendVideoFrame(jpegBytes: ByteArray, motionScore: Float = 0f) {
         if (!isActiveCall.get() || !isSessionReady.get() || !isVideoMode.get() || jpegBytes.isEmpty()) return
         val session = liveSession ?: return
         val now = System.currentTimeMillis()
-        if ((now - lastVideoFrameSentAtMs) < 900L) return
+        if ((now - lastVideoFrameSentAtMs) < 700L) return
         lastVideoFrameSentAtMs = now
+
+        val shouldTriggerSilentGesture = !isMuted.get() &&
+            !isResponseInProgress.get() &&
+            !acceptingAiAudio.get() &&
+            _callState.value == VoiceCallState.USER_SPEAKING &&
+            motionScore >= 0.16f &&
+            (now - lastVoiceOrAiActivityAtMs) >= 3_500L &&
+            (now - lastMotionTriggerAtMs) >= 9_000L
+
+        if (shouldTriggerSilentGesture) {
+            lastMotionTriggerAtMs = now
+            lastVoiceOrAiActivityAtMs = now
+        }
+
         scope.launch(Dispatchers.IO) {
             try {
                 if (isActiveCall.get() && isSessionReady.get() && isVideoMode.get()) {
                     session.sendVideoFrameRealtime(jpegBytes, "image/jpeg")
+                    if (shouldTriggerSilentGesture) {
+                        session.sendTextTurn(
+                            "[Mouvement détecté à la caméra pendant que l'utilisateur est silencieux. Observe l'image vidéo : s'il te fait signe de la main, sourit ou te montre quelque chose, réagis naturellement en français en 1 phrase courte ; sinon reste brève.]"
+                        )
+                    }
                 }
             } catch (e: Throwable) {
                 Log.w(TAG, "Envoi image vidéo Live échoué : ${e.message}")

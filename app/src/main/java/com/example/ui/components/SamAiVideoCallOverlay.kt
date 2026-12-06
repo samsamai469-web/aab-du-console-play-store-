@@ -5,11 +5,14 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.util.Log
+import android.util.Size
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
@@ -109,8 +112,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.util.SimliAvatarState
 import com.example.util.UserErrorSanitizer
 import kotlinx.coroutines.delay
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -213,7 +221,11 @@ fun SamAiVideoCallFullScreenOverlay(
     aiTranscript: String = "",
     statusNotice: String? = null,
     isNoticeError: Boolean = true,
-    onVideoFrameCaptured: (ByteArray) -> Unit,
+    simliState: SimliAvatarState = SimliAvatarState.IDLE,
+    simliVideoTrack: VideoTrack? = null,
+    simliEglContext: EglBase.Context? = null,
+    simliErrorNotice: String? = null,
+    onVideoFrameCaptured: (ByteArray, Float) -> Unit,
     onAvatarTap: () -> Unit,
     onToggleMute: () -> Unit,
     onInterruptOrSpeak: () -> Unit,
@@ -410,23 +422,29 @@ fun SamAiVideoCallFullScreenOverlay(
                 }
 
                 // Notification d'état éventuelle (nettoyée pour l'utilisateur)
+                val effectiveNotice = when {
+                    !statusNotice.isNullOrBlank() -> statusNotice
+                    !simliErrorNotice.isNullOrBlank() -> simliErrorNotice
+                    else -> null
+                }
+                val effectiveNoticeIsError = if (!statusNotice.isNullOrBlank()) isNoticeError else true
                 AnimatedVisibility(
-                    visible = !statusNotice.isNullOrBlank(),
+                    visible = !effectiveNotice.isNullOrBlank(),
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isNoticeError) Color(0xFFD32F2F).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f),
+                        color = if (effectiveNoticeIsError) Color(0xFFD32F2F).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f),
                         border = BorderStroke(
                             1.dp,
-                            if (isNoticeError) Color(0xFFEF5350).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.16f)
+                            if (effectiveNoticeIsError) Color(0xFFEF5350).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.16f)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = statusNotice.orEmpty(),
-                            color = if (isNoticeError) Color(0xFFFFCDD2) else Color.White.copy(alpha = 0.90f),
+                            text = effectiveNotice.orEmpty(),
+                            color = if (effectiveNoticeIsError) Color(0xFFFFCDD2) else Color.White.copy(alpha = 0.90f),
                             style = MaterialTheme.typography.bodySmall,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
@@ -455,6 +473,9 @@ fun SamAiVideoCallFullScreenOverlay(
                                 callState = callState,
                                 activeSoundLevel = activeSoundLevel,
                                 aiTranscript = aiTranscript,
+                                simliState = simliState,
+                                simliVideoTrack = simliVideoTrack,
+                                simliEglContext = simliEglContext,
                                 onTap = {
                                     lastActivityMs = System.currentTimeMillis()
                                     if (isRestingNap) {
@@ -490,6 +511,9 @@ fun SamAiVideoCallFullScreenOverlay(
                                 callState = callState,
                                 activeSoundLevel = activeSoundLevel,
                                 aiTranscript = aiTranscript,
+                                simliState = simliState,
+                                simliVideoTrack = simliVideoTrack,
+                                simliEglContext = simliEglContext,
                                 onTap = {
                                     lastActivityMs = System.currentTimeMillis()
                                     if (isRestingNap) {
@@ -697,11 +721,15 @@ fun SamAiVideoAvatarPane(
     callState: VoiceCallState,
     activeSoundLevel: Float,
     aiTranscript: String,
+    simliState: SimliAvatarState = SimliAvatarState.IDLE,
+    simliVideoTrack: VideoTrack? = null,
+    simliEglContext: EglBase.Context? = null,
     onTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val isSpeaking = callState == VoiceCallState.SAM_SPEAKING
+    val hasLiveSimliVideo = simliVideoTrack != null && simliEglContext != null
     val targetLevel = if (isSpeaking || callState == VoiceCallState.USER_SPEAKING) {
         activeSoundLevel.coerceIn(0f, 1f)
     } else {
@@ -718,7 +746,6 @@ fun SamAiVideoAvatarPane(
         label = "videoAvatarSoundLevel"
     )
 
-    // Respiration continue naturelle (ou respiration lente et posée pendant la sieste)
     val infiniteTransition = rememberInfiniteTransition(label = "samAvatarBreath")
     val breathPhase by infiniteTransition.animateFloat(
         initialValue = 0f,
@@ -730,117 +757,27 @@ fun SamAiVideoAvatarPane(
         label = "breathPhase"
     )
 
-    // Phase syllabique pilotée par le vrai flux audio pendant que Sam AI parle
     var speechPhase by remember { mutableFloatStateOf(0f) }
-    var gestureEnergy by remember { mutableFloatStateOf(0f) }
     val currentSmoothed by rememberUpdatedState(smoothedLevel)
     val currentSpeaking by rememberUpdatedState(isSpeaking)
 
-    LaunchedEffect(isSpeaking, gesture) {
+    LaunchedEffect(isSpeaking) {
         var lastFrameNanos = 0L
-        while (currentSpeaking || gestureEnergy > 0.005f || currentSmoothed > 0.01f) {
+        while (currentSpeaking || currentSmoothed > 0.01f) {
             withFrameNanos { frameNanos ->
                 val dt = if (lastFrameNanos == 0L) 0.016f else ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastFrameNanos = frameNanos
-                val targetEnergy = if (currentSpeaking) {
-                    maxOf(currentSmoothed, 0.18f)
-                } else if (gesture == AvatarGesture.GREETING_WAVE || gesture == AvatarGesture.LAUGHING_WARM) {
-                    0.35f
-                } else {
-                    0f
-                }
-                gestureEnergy += (targetEnergy - gestureEnergy) * (dt * 6.5f).coerceIn(0.04f, 0.35f)
-                val speed = when (gesture) {
-                    AvatarGesture.LAUGHING_WARM -> 10.5f
-                    AvatarGesture.DEMONSTRATING -> 6.8f
-                    AvatarGesture.GREETING_WAVE -> 5.5f
-                    else -> 4.6f
-                }
-                speechPhase = (speechPhase + dt * (speed + currentSmoothed * 6.5f)) % 6283.185f
+                speechPhase = (speechPhase + dt * (4.8f + currentSmoothed * 6.0f)) % 6283.185f
             }
         }
     }
 
     val restDimTarget = if (gesture == AvatarGesture.RESTING_NAP) 0.72f else 1f
     val brightnessGain by animateFloatAsState(
-        targetValue = restDimTarget + (if (isSpeaking) smoothedLevel * 0.08f else 0f),
+        targetValue = restDimTarget + (if (isSpeaking) smoothedLevel * 0.06f else 0f),
         animationSpec = tween(durationMillis = 700),
         label = "avatarBrightness"
     )
-    val restLeanTarget = if (gesture == AvatarGesture.RESTING_NAP) 2.2f else 0f
-    val restLeanDeg by animateFloatAsState(
-        targetValue = restLeanTarget,
-        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-        label = "avatarRestLean"
-    )
-
-    // Calcul des micro-mouvements naturels correspondant au geste et à la parole
-    val breathScale = 1.0f + sin(breathPhase) * 0.005f
-    val breathShiftY = sin(breathPhase) * 1.4f
-    val gestureShiftX: Float
-    val gestureShiftY: Float
-    val gestureTiltZ: Float
-    val gestureTiltY: Float
-    val gestureScaleBoost: Float
-
-    when (gesture) {
-        AvatarGesture.LAUGHING_WARM -> {
-            gestureShiftX = sin(speechPhase * 0.8f) * 2.5f * (0.4f + gestureEnergy)
-            gestureShiftY = abs(sin(speechPhase * 1.8f)) * -4.2f * (0.4f + gestureEnergy)
-            gestureTiltZ = sin(speechPhase * 0.9f) * 1.6f * (0.4f + gestureEnergy)
-            gestureTiltY = cos(speechPhase * 0.7f) * 2.4f
-            gestureScaleBoost = 0.018f + smoothedLevel * 0.02f
-        }
-        AvatarGesture.GREETING_WAVE -> {
-            gestureShiftX = sin(speechPhase * 1.1f) * 4.0f
-            gestureShiftY = -2.2f + sin(speechPhase * 1.6f) * 1.8f
-            gestureTiltZ = sin(speechPhase * 1.2f) * 2.2f
-            gestureTiltY = cos(speechPhase * 0.9f) * 3.0f
-            gestureScaleBoost = 0.020f
-        }
-        AvatarGesture.DEMONSTRATING -> {
-            gestureShiftX = sin(speechPhase * 0.75f) * 5.0f * (0.35f + gestureEnergy)
-            gestureShiftY = sin(speechPhase * 1.35f) * 2.8f * (0.35f + gestureEnergy)
-            gestureTiltZ = sin(speechPhase * 0.7f) * 1.9f * (0.35f + gestureEnergy)
-            gestureTiltY = cos(speechPhase * 0.8f) * 3.8f * (0.35f + gestureEnergy)
-            gestureScaleBoost = 0.016f + smoothedLevel * 0.022f
-        }
-        AvatarGesture.AGREEING_NOD -> {
-            gestureShiftX = 0f
-            gestureShiftY = abs(sin(speechPhase * 1.5f)) * 4.5f * (0.35f + gestureEnergy)
-            gestureTiltZ = sin(speechPhase * 0.6f) * 0.8f
-            gestureTiltY = 0f
-            gestureScaleBoost = 0.014f + smoothedLevel * 0.015f
-        }
-        AvatarGesture.SPEAKING_CONVERSATIONAL -> {
-            gestureShiftX = cos(speechPhase * 0.65f) * 2.4f * gestureEnergy
-            gestureShiftY = sin(speechPhase * 1.4f) * 2.2f * gestureEnergy
-            gestureTiltZ = sin(speechPhase * 0.55f) * 1.2f * gestureEnergy
-            gestureTiltY = cos(speechPhase * 0.5f) * 2.2f * gestureEnergy
-            gestureScaleBoost = smoothedLevel * 0.022f
-        }
-        AvatarGesture.THINKING_REFLECTIVE -> {
-            gestureShiftX = 2.0f
-            gestureShiftY = -1.2f
-            gestureTiltZ = -1.4f
-            gestureTiltY = 2.6f
-            gestureScaleBoost = 0.008f
-        }
-        AvatarGesture.RESTING_NAP -> {
-            gestureShiftX = 0f
-            gestureShiftY = sin(breathPhase) * 2.2f + 4.0f
-            gestureTiltZ = restLeanDeg
-            gestureTiltY = 0f
-            gestureScaleBoost = -0.008f
-        }
-        AvatarGesture.ATTENTIVE_LISTENING -> {
-            gestureShiftX = 0f
-            gestureShiftY = sin(breathPhase) * 1.1f
-            gestureTiltZ = 0f
-            gestureTiltY = 0f
-            gestureScaleBoost = smoothedLevel * 0.010f
-        }
-    }
 
     val colorMatrix = remember(brightnessGain, gesture) {
         val sat = if (gesture == AvatarGesture.RESTING_NAP) 0.88f else 1.0f
@@ -864,45 +801,17 @@ fun SamAiVideoAvatarPane(
             gesture == AvatarGesture.RESTING_NAP -> Color(0xFF7986CB).copy(alpha = 0.55f)
             isSpeaking -> Color(0xFFFFCA28).copy(alpha = 0.85f)
             callState == VoiceCallState.THINKING -> Color(0xFF42A5F5).copy(alpha = 0.75f)
+            hasLiveSimliVideo -> Color(0xFF4CAF50).copy(alpha = 0.60f)
             else -> Color.White.copy(alpha = 0.16f)
         },
         label = "avatarCardBorder"
     )
 
-    // Alternance fluide des gestes de mains réels pendant que Sam AI parle ou salue
-    var gestureBeatTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(isSpeaking, gesture) {
-        if (isSpeaking || gesture == AvatarGesture.GREETING_WAVE || gesture == AvatarGesture.DEMONSTRATING) {
-            while (true) {
-                delay(if (gesture == AvatarGesture.LAUGHING_WARM) 1_100L else 1_250L)
-                gestureBeatTick = (gestureBeatTick + 1) % 4
-            }
-        } else {
-            gestureBeatTick = 0
-        }
-    }
-
-    val activeAvatarDrawableRes = when (gesture) {
-        AvatarGesture.RESTING_NAP -> R.drawable.img_sam_pose_nap
-        AvatarGesture.GREETING_WAVE -> if (gestureBeatTick % 2 == 0) R.drawable.img_sam_pose_wave else R.drawable.img_sam_pose_explain
-        AvatarGesture.LAUGHING_WARM -> if (gestureBeatTick % 3 == 2) R.drawable.img_sam_pose_explain else R.drawable.img_sam_pose_laugh
-        AvatarGesture.DEMONSTRATING, AvatarGesture.AGREEING_NOD -> {
-            if (gestureBeatTick % 3 == 2 && !isSpeaking) R.drawable.img_sam_pose_neutral else R.drawable.img_sam_pose_explain
-        }
-        AvatarGesture.SPEAKING_CONVERSATIONAL -> when {
-            smoothedLevel > 0.62f && gestureBeatTick % 3 == 1 -> R.drawable.img_sam_pose_laugh
-            gestureBeatTick % 2 == 0 -> R.drawable.img_sam_pose_explain
-            else -> R.drawable.img_sam_pose_neutral
-        }
-        AvatarGesture.THINKING_REFLECTIVE -> R.drawable.img_sam_pose_neutral
-        AvatarGesture.ATTENTIVE_LISTENING -> R.drawable.img_sam_pose_neutral
-    }
-
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = Color(0xFF28282E),
+        color = if (hasLiveSimliVideo) Color.Transparent else Color(0xFF28282E),
         border = BorderStroke(1.5.dp, borderColor),
-        shadowElevation = 6.dp,
+        shadowElevation = if (hasLiveSimliVideo) 0.dp else 6.dp,
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
             .clickable(
@@ -915,48 +824,144 @@ fun SamAiVideoAvatarPane(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFF272D25),
-                            Color(0xFF333238),
-                            Color(0xFF383021)
+                .then(
+                    if (hasLiveSimliVideo) {
+                        Modifier
+                    } else {
+                        Modifier.background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF272D25),
+                                    Color(0xFF333238),
+                                    Color(0xFF383021)
+                                )
+                            )
                         )
-                    )
+                    }
                 )
         ) {
-            val containerAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else 1f
-            val useFullHeightFraming = containerAspect > 0.80f
-            val poseAlignment = if (useFullHeightFraming) Alignment.Center else BiasAlignment(0f, -0.35f)
-            val poseScale = if (useFullHeightFraming) ContentScale.FillHeight else ContentScale.Crop
+            if (hasLiveSimliVideo) {
+                var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
+                var initializedEgl by remember { mutableStateOf<EglBase.Context?>(null) }
 
-            // Transitions fluides entre les postures humaines (mains libres hors des poches)
-            Crossfade(
-                targetState = activeAvatarDrawableRes,
-                animationSpec = tween(durationMillis = 260),
-                label = "samAvatarPoseCrossfade",
-                modifier = Modifier.fillMaxSize()
-            ) { drawableRes ->
-                Image(
-                    painter = painterResource(id = drawableRes),
-                    contentDescription = stringResource(R.string.video_call_avatar_description),
-                    contentScale = poseScale,
-                    alignment = poseAlignment,
-                    colorFilter = ColorFilter.colorMatrix(colorMatrix),
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceViewRenderer(ctx).apply {
+                            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                            setEnableHardwareScaler(true)
+                            setMirror(false)
+                            rendererRef = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                DisposableEffect(rendererRef, simliEglContext, simliVideoTrack) {
+                    val renderer = rendererRef ?: return@DisposableEffect onDispose {}
+                    val track = simliVideoTrack
+                    val egl = simliEglContext
+                    if (initializedEgl !== egl) {
+                        try {
+                            if (initializedEgl != null) {
+                                renderer.release()
+                            }
+                            renderer.init(egl, null)
+                            initializedEgl = egl
+                        } catch (t: Throwable) {
+                            Log.w(VIDEO_CALL_TAG, "Init SurfaceViewRenderer : ${t.message}")
+                        }
+                    }
+                    if (initializedEgl != null) {
+                        try {
+                            track.addSink(renderer)
+                        } catch (t: Throwable) {
+                            Log.w(VIDEO_CALL_TAG, "addSink Simli : ${t.message}")
+                        }
+                    }
+                    onDispose {
+                        try {
+                            track.removeSink(renderer)
+                        } catch (_: Throwable) {}
+                    }
+                }
+
+                DisposableEffect(Unit) {
+                    onDispose {
+                        try {
+                            rendererRef?.release()
+                        } catch (_: Throwable) {}
+                        rendererRef = null
+                        initializedEgl = null
+                    }
+                }
+            } else {
+                // Scène d'attente dédiée à Sara (aucun portrait du jeune homme ici)
+                val breathScale = 1.0f + sin(breathPhase) * 0.03f + (if (isSpeaking) smoothedLevel * 0.14f else 0f)
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            cameraDistance = 22f * density.density
-                            transformOrigin = TransformOrigin(0.5f, 0.35f)
-                            val totalScale = (breathScale + gestureScaleBoost).coerceIn(0.98f, 1.07f)
-                            scaleX = totalScale
-                            scaleY = totalScale
-                            translationX = gestureShiftX
-                            translationY = breathShiftY + gestureShiftY
-                            rotationZ = gestureTiltZ
-                            rotationY = gestureTiltY
-                        }
-                )
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(92.dp)
+                            .graphicsLayer {
+                                val s = breathScale.coerceIn(0.95f, 1.22f)
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        if (isSpeaking) Color(0xFFFFCA28).copy(alpha = 0.42f) else Color(0xFF4CAF50).copy(alpha = 0.34f),
+                                        Color(0xFF1B232E)
+                                    )
+                                )
+                            )
+                    ) {
+                        Text(
+                            text = "S",
+                            color = Color.White,
+                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = when (simliState) {
+                            SimliAvatarState.CONNECTING -> stringResource(R.string.video_call_simli_connecting)
+                            SimliAvatarState.KEY_MISSING -> "Sara • Avatar vidéo Simli"
+                            else -> "Sara • Mode vocal actif"
+                        },
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        textAlign = TextAlign.Center
+                    )
+
+                    if (simliState == SimliAvatarState.KEY_MISSING) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.video_call_simli_key_needed),
+                            color = Color(0xFFFFF8E1).copy(alpha = 0.88f),
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (simliState == SimliAvatarState.CONNECTING) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.2.dp,
+                            color = Color(0xFF81C784)
+                        )
+                    }
+                }
             }
 
             // Dégradé subtil en bas pour lisibilité des badges sans altérer le sujet
@@ -972,24 +977,43 @@ fun SamAiVideoAvatarPane(
                     )
             )
 
-            // Badge discret "SAM AI" en haut à gauche
+            // Badge discret "Sara" en haut à gauche
             Surface(
                 shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.52f),
+                color = Color.Black.copy(alpha = 0.56f),
                 border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp)
             ) {
-                Text(
-                    text = "SAM AI",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (hasLiveSimliVideo) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF4CAF50))
+                        )
+                    }
+                    Text(
+                        text = if (hasLiveSimliVideo) {
+                            stringResource(R.string.video_call_simli_live)
+                        } else if (simliState == SimliAvatarState.CONNECTING) {
+                            stringResource(R.string.video_call_simli_connecting)
+                        } else {
+                            "Sara • Simli"
+                        },
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
             }
 
-            // Badge d'attitude humaine / gestuelle en bas à gauche + barres d'onde vocale si SAM parle
+            // Badge d'attitude humaine en bas à gauche + barres d'onde vocale si SAM parle
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -1074,7 +1098,7 @@ fun CameraXLivePreviewPane(
     lensFacing: Int,
     isTorchEnabled: Boolean,
     onFlashAvailabilityChanged: (Boolean) -> Unit,
-    onFrameCaptured: (ByteArray) -> Unit,
+    onFrameCaptured: (ByteArray, Float) -> Unit,
     onRequestCameraPermission: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1124,7 +1148,7 @@ fun CameraXLivePreviewPane(
         }
     }
 
-    // Liaison CameraX quand la permission est accordée ou que lensFacing change
+    // Liaison CameraX fluide avec résolutions bornées et libération immédiate des buffers
     LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner) {
         if (!hasCameraPermission) {
             boundCamera = null
@@ -1138,29 +1162,54 @@ fun CameraXLivePreviewPane(
             {
                 try {
                     val cameraProvider = providerFuture.get()
+                    val previewResolutionSelector = ResolutionSelector.Builder()
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(720, 1280),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                            )
+                        )
+                        .build()
+
+                    val analysisResolutionSelector = ResolutionSelector.Builder()
+                        .setResolutionStrategy(
+                            ResolutionStrategy(
+                                Size(480, 360),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                            )
+                        )
+                        .build()
+
                     val preview = Preview.Builder()
+                        .setResolutionSelector(previewResolutionSelector)
                         .build()
                         .also { it.surfaceProvider = previewView.surfaceProvider }
 
                     val imageAnalysis = ImageAnalysis.Builder()
+                        .setResolutionSelector(analysisResolutionSelector)
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
 
                     var lastProcessedMs = 0L
+                    var previousLumaSample: IntArray? = null
                     imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastProcessedMs >= 850L) {
-                            lastProcessedMs = now
-                            try {
+                        try {
+                            val now = System.currentTimeMillis()
+                            if (now - lastProcessedMs >= 750L) {
+                                lastProcessedMs = now
+                                val currentSample = sampleLumaGrid(imageProxy)
+                                val motionScore = computeMotionDelta(previousLumaSample, currentSample)
+                                previousLumaSample = currentSample
                                 val jpegBytes = imageProxyToCompressedJpeg(imageProxy)
                                 if (jpegBytes != null && jpegBytes.isNotEmpty()) {
-                                    currentOnFrameCaptured(jpegBytes)
+                                    currentOnFrameCaptured(jpegBytes, motionScore)
                                 }
-                            } catch (t: Throwable) {
-                                Log.w(VIDEO_CALL_TAG, "Conversion image caméra : ${t.message}")
                             }
+                        } catch (t: Throwable) {
+                            Log.w(VIDEO_CALL_TAG, "Analyse image caméra : ${t.message}")
+                        } finally {
+                            imageProxy.close()
                         }
-                        imageProxy.close()
                     }
 
                     val requestedSelector = CameraSelector.Builder()
@@ -1326,6 +1375,45 @@ fun CameraXLivePreviewPane(
     }
 }
 
+private fun sampleLumaGrid(imageProxy: ImageProxy): IntArray? {
+    val plane = imageProxy.planes.firstOrNull() ?: return null
+    val width = imageProxy.width
+    val height = imageProxy.height
+    if (width <= 0 || height <= 0) return null
+
+    val buffer = plane.buffer.duplicate().apply { rewind() }
+    val rowStride = plane.rowStride
+    val pixelStride = plane.pixelStride
+    val gridSize = 12
+    val sample = IntArray(gridSize * gridSize)
+    var idx = 0
+
+    for (gy in 0 until gridSize) {
+        val y = ((gy + 0.5f) * height / gridSize).toInt().coerceIn(0, height - 1)
+        val rowOffset = y * rowStride
+        for (gx in 0 until gridSize) {
+            val x = ((gx + 0.5f) * width / gridSize).toInt().coerceIn(0, width - 1)
+            val pos = rowOffset + x * pixelStride
+            sample[idx++] = if (pos in 0 until buffer.limit()) {
+                buffer.get(pos).toInt() and 0xFF
+            } else {
+                0
+            }
+        }
+    }
+    return sample
+}
+
+private fun computeMotionDelta(prev: IntArray?, curr: IntArray?): Float {
+    if (prev == null || curr == null || prev.size != curr.size || prev.isEmpty()) return 0f
+    var sumAbsDiff = 0L
+    for (i in prev.indices) {
+        sumAbsDiff += abs(prev[i] - curr[i])
+    }
+    val meanDiff = sumAbsDiff.toFloat() / prev.size.toFloat()
+    return (meanDiff / 80f).coerceIn(0f, 1f)
+}
+
 private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
     val rawBitmap = imageProxy.toBitmap()
     val rotation = imageProxy.imageInfo.rotationDegrees
@@ -1338,7 +1426,7 @@ private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
         rawBitmap
     }
 
-    val maxDim = 512
+    val maxDim = 480
     val scaledBitmap = if (uprightBitmap.width > maxDim || uprightBitmap.height > maxDim) {
         val ratio = minOf(maxDim.toFloat() / uprightBitmap.width, maxDim.toFloat() / uprightBitmap.height)
         Bitmap.createScaledBitmap(
@@ -1355,7 +1443,7 @@ private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
 
     return try {
         ByteArrayOutputStream().use { out ->
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 68, out)
             out.toByteArray()
         }
     } finally {

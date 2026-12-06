@@ -3,7 +3,9 @@ package com.example
 import com.example.ui.components.AvatarGesture
 import com.example.ui.components.VoiceCallState
 import com.example.ui.components.inferAvatarGesture
+import com.example.util.resample24kTo16kPcm
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoCallAvatarGestureTest {
@@ -89,5 +91,20 @@ class VideoCallAvatarGestureTest {
                 isResting = false
             )
         )
+    }
+
+    @Test
+    fun resample24kTo16kPcm_producesExpectedSampleRatio() {
+        val sampleCount24k = 480 // 20 ms @ 24 kHz
+        val pcm24k = ByteArray(sampleCount24k * 2)
+        for (i in 0 until sampleCount24k) {
+            val v = ((i * 50) % 10000).toShort()
+            pcm24k[i * 2] = (v.toInt() and 0xFF).toByte()
+            pcm24k[i * 2 + 1] = ((v.toInt() shr 8) and 0xFF).toByte()
+        }
+
+        val pcm16k = resample24kTo16kPcm(pcm24k)
+        assertEquals(320 * 2, pcm16k.size) // 20 ms @ 16 kHz = 320 samples = 640 bytes
+        assertTrue(resample24kTo16kPcm(ByteArray(0)).isEmpty())
     }
 }

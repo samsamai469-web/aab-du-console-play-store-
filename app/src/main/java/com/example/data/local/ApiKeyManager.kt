@@ -203,6 +203,10 @@ class ApiKeyManager(context: Context) {
         return if (!customModel.isNullOrBlank()) customModel else DEFAULT_HUGGINGFACE_MOORE_MODEL
     }
 
+    fun getActiveSimliApiKey(): String = resolveSimliApiKey()
+
+    fun isSimliConfigured(): Boolean = getActiveSimliApiKey().isNotBlank()
+
     companion object {
         private const val PREFS_NAME = "sam_ai_api_keys"
         private const val KEY_CUSTOM_GEMINI_API_KEY = "custom_gemini_api_key"
@@ -217,6 +221,38 @@ class ApiKeyManager(context: Context) {
             "https://firestore.googleapis.com/v1/projects/sam-traduction/databases/(default)/documents/app_config/server_ai_config"
 
         const val DEFAULT_HUGGINGFACE_MOORE_MODEL = "samaisam/sam-ai-moore-whisper"
+        const val SIMLI_SARA_FACE_ID = "f735e62c-dce7-4c0b-8e85-1c7e21774c45"
+
+        private fun cleanValidSimliKey(raw: String?): String {
+            val cleaned = raw.orEmpty()
+                .trim()
+                .removeSurrounding("\"")
+                .removeSurrounding("'")
+                .trim()
+            if (cleaned.isBlank() ||
+                cleaned == "MY_SIMLI_API_KEY" ||
+                cleaned.equals("null", ignoreCase = true) ||
+                cleaned.equals("undefined", ignoreCase = true)
+            ) {
+                return ""
+            }
+            return cleaned
+        }
+
+        fun resolveSimliApiKey(): String {
+            val fromSecrets = try {
+                cleanValidSimliKey(BuildConfig.SIMLI_API_KEY)
+            } catch (_: Throwable) {
+                ""
+            }
+            if (fromSecrets.isNotBlank()) return fromSecrets
+
+            return try {
+                cleanValidSimliKey(BuildConfig.ENV_SIMLI_API_KEY)
+            } catch (_: Throwable) {
+                ""
+            }
+        }
 
         private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
         private val serverHttpClient by lazy {

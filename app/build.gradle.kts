@@ -42,6 +42,18 @@ android {
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
         buildConfigField("String", "ENV_GEMINI_API_KEY", "\"$envGeminiKey\"")
+
+        val envSimliKey = (
+            providers.environmentVariable("SIMLI_API_KEY").orNull
+                ?: providers.gradleProperty("SIMLI_API_KEY").orNull
+                ?: ""
+            )
+            .trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "ENV_SIMLI_API_KEY", "\"$envSimliKey\"")
     }
 
     // ==========================================
@@ -287,6 +299,9 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
+
+    // WebRTC (Streaming temps réel avatar vidéo Simli)
+    implementation(libs.stream.webrtc.android)
 
     // Unit Testing
     testImplementation(libs.junit)
