@@ -63,12 +63,10 @@ class GoogleGeminiLiveCallManager(
         private const val TAG = "GeminiLiveCall"
         private const val INPUT_SAMPLE_RATE = 16000
         private const val OUTPUT_SAMPLE_RATE = 24000
-        private const val LIVE_MODEL_PRIMARY = "gemini-3.8-live"
-        private const val LIVE_MODEL_SECONDARY = "gemini-2.5-flash-native-audio-preview-12-2025"
+        private const val LIVE_MODEL_PRIMARY = "gemini-2.5-flash-native-audio-preview-12-2025"
         private const val LIVE_MODEL_FALLBACK = "gemini-3.1-flash-live-preview"
         private const val LIVE_VOICE_MALE = "Puck"
-        private const val LIVE_VOICE_FEMALE_SARA = "Sulafat"
-        private const val LIVE_VOICE_FEMALE_FALLBACK = "Aoede"
+        private const val LIVE_VOICE_FEMALE_SARA = "Aoede"
 
         @Volatile
         private var preferredWorkingLiveModel: String? = null
@@ -213,6 +211,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                 if (am.mode != AudioManager.MODE_NORMAL) {
                     am.mode = AudioManager.MODE_NORMAL
                 }
+                ensureSpeakerphoneIfNoHeadset(am)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val attrs = AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -292,17 +291,16 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         val modelsToTry = listOfNotNull(
             preferredWorkingLiveModel,
             LIVE_MODEL_PRIMARY,
-            LIVE_MODEL_SECONDARY,
             LIVE_MODEL_FALLBACK
         ).distinct()
         val voiceCandidates = if (isVideoMode.get()) {
-            listOf(LIVE_VOICE_FEMALE_SARA, LIVE_VOICE_FEMALE_FALLBACK)
+            listOf(LIVE_VOICE_FEMALE_SARA)
         } else {
             listOf(LIVE_VOICE_MALE)
         }
         var lastError: Throwable? = null
         val connectStartMs = System.currentTimeMillis()
-        val totalConnectBudgetMs = 16_500L
+        val totalConnectBudgetMs = 14_000L
 
         for ((modelIdx, modelName) in modelsToTry.withIndex()) {
             if (!isActiveCall.get()) return false
@@ -313,9 +311,9 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                     val remainingBudgetMs = totalConnectBudgetMs - (System.currentTimeMillis() - connectStartMs)
                     if (remainingBudgetMs < 2_000L) break
                     val attemptTimeoutMs = if (modelIdx == 0 && useSearchTool) {
-                        minOf(6_000L, remainingBudgetMs)
+                        minOf(5_000L, remainingBudgetMs)
                     } else {
-                        minOf(4_500L, remainingBudgetMs)
+                        minOf(4_000L, remainingBudgetMs)
                     }
                     try {
                         Log.d(TAG, "Connexion Google Gemini Live direct avec $modelName (voice=$voiceCandidate, search=$useSearchTool, timeout=${attemptTimeoutMs}ms)...")
@@ -1204,5 +1202,27 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                 }
             }
         } catch (_: Exception) {}
+    }
+
+    private fun ensureSpeakerphoneIfNoHeadset(am: AudioManager) {
+        try {
+            val hasExternalOutput = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                    dev.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isWiredHeadsetOn || am.isBluetoothA2dpOn
+            }
+            if (!hasExternalOutput) {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = true
+            }
+        } catch (_: Throwable) {}
     }
 }

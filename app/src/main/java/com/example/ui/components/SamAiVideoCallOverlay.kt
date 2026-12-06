@@ -11,6 +11,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.TorchState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -83,6 +84,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -233,8 +235,8 @@ fun SamAiVideoCallFullScreenOverlay(
     onRequestCameraPermission: () -> Unit,
     onHangUp: () -> Unit
 ) {
-    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
-    var isTorchEnabled by remember { mutableStateOf(false) }
+    var lensFacing by rememberSaveable { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var isTorchEnabled by rememberSaveable { mutableStateOf(false) }
     var hasFlashUnit by remember { mutableStateOf(true) }
 
     // Coupe automatiquement la torche si on passe en caméra frontale
@@ -455,117 +457,120 @@ fun SamAiVideoCallFullScreenOverlay(
                 }
 
                 // =============================================================
-                // EMPLACEMENT ÉGAL 50 % / 50 % (PORTRAIT OU PAYSAGE)
-                // =============================================================
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    val isLandscapeWide = maxWidth >= 600.dp && maxWidth > maxHeight
-                    if (isLandscapeWide) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            SamAiVideoAvatarPane(
-                                gesture = currentGesture,
-                                callState = callState,
-                                activeSoundLevel = activeSoundLevel,
-                                aiTranscript = aiTranscript,
-                                simliState = simliState,
-                                simliVideoTrack = simliVideoTrack,
-                                simliEglContext = simliEglContext,
-                                onTap = {
-                                    lastActivityMs = System.currentTimeMillis()
-                                    if (isRestingNap) {
-                                        isRestingNap = false
-                                    } else {
-                                        onAvatarTap()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-
-                            CameraXLivePreviewPane(
-                                hasCameraPermission = hasCameraPermission,
-                                lensFacing = lensFacing,
-                                isTorchEnabled = isTorchEnabled,
-                                onFlashAvailabilityChanged = { hasFlashUnit = it },
-                                onFrameCaptured = onVideoFrameCaptured,
-                                onRequestCameraPermission = onRequestCameraPermission,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            SamAiVideoAvatarPane(
-                                gesture = currentGesture,
-                                callState = callState,
-                                activeSoundLevel = activeSoundLevel,
-                                aiTranscript = aiTranscript,
-                                simliState = simliState,
-                                simliVideoTrack = simliVideoTrack,
-                                simliEglContext = simliEglContext,
-                                onTap = {
-                                    lastActivityMs = System.currentTimeMillis()
-                                    if (isRestingNap) {
-                                        isRestingNap = false
-                                    } else {
-                                        onAvatarTap()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                            )
-
-                            CameraXLivePreviewPane(
-                                hasCameraPermission = hasCameraPermission,
-                                lensFacing = lensFacing,
-                                isTorchEnabled = isTorchEnabled,
-                                onFlashAvailabilityChanged = { hasFlashUnit = it },
-                                onFrameCaptured = onVideoFrameCaptured,
-                                onRequestCameraPermission = onRequestCameraPermission,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-
-                // =============================================================
-                // SOUS-TITRES EN DIRECT (COMPACT)
+                // EMPLACEMENT ÉGAL 50 % / 50 % + SOUS-TITRES FLOTTANTS (SANS REDIMENSIONNER LA CAMÉRA)
                 // =============================================================
                 val activeCaption = when {
                     aiTranscript.isNotBlank() -> aiTranscript
                     userTranscript.isNotBlank() -> "« $userTranscript »"
                     else -> ""
                 }
-                if (activeCaption.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF171B24).copy(alpha = 0.92f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = activeCaption,
-                            color = Color.White.copy(alpha = 0.94f),
-                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val isLandscapeWide = maxWidth >= 600.dp && maxWidth > maxHeight
+                        if (isLandscapeWide) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SamAiVideoAvatarPane(
+                                    gesture = currentGesture,
+                                    callState = callState,
+                                    activeSoundLevel = activeSoundLevel,
+                                    aiTranscript = aiTranscript,
+                                    simliState = simliState,
+                                    simliVideoTrack = simliVideoTrack,
+                                    simliEglContext = simliEglContext,
+                                    onTap = {
+                                        lastActivityMs = System.currentTimeMillis()
+                                        if (isRestingNap) {
+                                            isRestingNap = false
+                                        } else {
+                                            onAvatarTap()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+
+                                CameraXLivePreviewPane(
+                                    hasCameraPermission = hasCameraPermission,
+                                    lensFacing = lensFacing,
+                                    isTorchEnabled = isTorchEnabled,
+                                    onFlashAvailabilityChanged = { hasFlashUnit = it },
+                                    onFrameCaptured = onVideoFrameCaptured,
+                                    onRequestCameraPermission = onRequestCameraPermission,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SamAiVideoAvatarPane(
+                                    gesture = currentGesture,
+                                    callState = callState,
+                                    activeSoundLevel = activeSoundLevel,
+                                    aiTranscript = aiTranscript,
+                                    simliState = simliState,
+                                    simliVideoTrack = simliVideoTrack,
+                                    simliEglContext = simliEglContext,
+                                    onTap = {
+                                        lastActivityMs = System.currentTimeMillis()
+                                        if (isRestingNap) {
+                                            isRestingNap = false
+                                        } else {
+                                            onAvatarTap()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                )
+
+                                CameraXLivePreviewPane(
+                                    hasCameraPermission = hasCameraPermission,
+                                    lensFacing = lensFacing,
+                                    isTorchEnabled = isTorchEnabled,
+                                    onFlashAvailabilityChanged = { hasFlashUnit = it },
+                                    onFrameCaptured = onVideoFrameCaptured,
+                                    onRequestCameraPermission = onRequestCameraPermission,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeCaption.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF171B24).copy(alpha = 0.90f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                                .fillMaxWidth()
+                        ) {
+                            Text(
+                                text = activeCaption,
+                                color = Color.White.copy(alpha = 0.96f),
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
 
@@ -729,7 +734,9 @@ fun SamAiVideoAvatarPane(
 ) {
     val density = LocalDensity.current
     val isSpeaking = callState == VoiceCallState.SAM_SPEAKING
-    val hasLiveSimliVideo = simliVideoTrack != null && simliEglContext != null
+    val hasLiveSimliVideo = simliState == SimliAvatarState.LIVE &&
+        simliVideoTrack != null &&
+        simliEglContext != null
     val targetLevel = if (isSpeaking || callState == VoiceCallState.USER_SPEAKING) {
         activeSoundLevel.coerceIn(0f, 1f)
     } else {
@@ -1111,9 +1118,13 @@ fun CameraXLivePreviewPane(
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
+    val currentTorchEnabled by rememberUpdatedState(isTorchEnabled)
+    val currentLensFacing by rememberUpdatedState(lensFacing)
+
     val previewView = remember(context) {
         PreviewView(context).apply {
-            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+            // COMPATIBLE (TextureView) évite tout conflit de transparence/SurfaceView avec SurfaceViewRenderer Simli
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
@@ -1135,7 +1146,7 @@ fun CameraXLivePreviewPane(
         }
     }
 
-    // Active ou coupe la lampe torche sur la caméra liée
+    // Active / coupe la torche ET observe l'état matériel pour réactiver si Camera2 HAL la coupe
     LaunchedEffect(boundCamera, isTorchEnabled, lensFacing) {
         val cam = boundCamera ?: return@LaunchedEffect
         try {
@@ -1145,6 +1156,37 @@ fun CameraXLivePreviewPane(
             cam.cameraControl.enableTorch(shouldEnable)
         } catch (t: Throwable) {
             Log.w(VIDEO_CALL_TAG, "Impossible de contrôler la lampe torche : ${t.message}")
+        }
+    }
+
+    DisposableEffect(boundCamera, lifecycleOwner, isTorchEnabled, lensFacing) {
+        val cam = boundCamera
+        if (cam == null || !isTorchEnabled || lensFacing != CameraSelector.LENS_FACING_BACK) {
+            return@DisposableEffect onDispose {}
+        }
+        var lastReassertAtMs = 0L
+        var reassertCount = 0
+        val observer = androidx.lifecycle.Observer<Int> { torchState ->
+            if (torchState == TorchState.OFF &&
+                currentTorchEnabled &&
+                currentLensFacing == CameraSelector.LENS_FACING_BACK &&
+                cam.cameraInfo.hasFlashUnit()
+            ) {
+                val now = System.currentTimeMillis()
+                if (reassertCount < 4 && (now - lastReassertAtMs) >= 1_200L) {
+                    lastReassertAtMs = now
+                    reassertCount++
+                    try {
+                        cam.cameraControl.enableTorch(true)
+                    } catch (_: Throwable) {}
+                }
+            } else if (torchState == TorchState.ON) {
+                reassertCount = 0
+            }
+        }
+        cam.cameraInfo.torchState.observe(lifecycleOwner, observer)
+        onDispose {
+            cam.cameraInfo.torchState.removeObserver(observer)
         }
     }
 
@@ -1195,7 +1237,7 @@ fun CameraXLivePreviewPane(
                     imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                         try {
                             val now = System.currentTimeMillis()
-                            if (now - lastProcessedMs >= 750L) {
+                            if (now - lastProcessedMs >= 850L) {
                                 lastProcessedMs = now
                                 val currentSample = sampleLumaGrid(imageProxy)
                                 val motionScore = computeMotionDelta(previousLumaSample, currentSample)
@@ -1229,7 +1271,11 @@ fun CameraXLivePreviewPane(
                         imageAnalysis
                     )
                     boundCamera = camera
-                    currentOnFlashChanged(camera.cameraInfo.hasFlashUnit())
+                    val flashAvailable = camera.cameraInfo.hasFlashUnit()
+                    currentOnFlashChanged(flashAvailable)
+                    if (currentTorchEnabled && currentLensFacing == CameraSelector.LENS_FACING_BACK && flashAvailable) {
+                        camera.cameraControl.enableTorch(true)
+                    }
                 } catch (t: Throwable) {
                     cameraErrorText = UserErrorSanitizer.sanitizeAndRecord(
                         source = "Caméra appel vidéo",

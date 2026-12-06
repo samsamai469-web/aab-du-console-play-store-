@@ -1,6 +1,8 @@
 package com.example.util
 
 import android.content.Context
+import android.media.AudioManager
+import android.os.Build
 import android.util.Log
 import com.example.data.local.ApiKeyManager
 import kotlinx.coroutines.CancellationException
@@ -10,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +52,8 @@ import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.net.URLEncoder
@@ -143,6 +148,17 @@ class SimliVideoAvatarManager(context: Context) {
 
     private val isActive = AtomicBoolean(false)
     private val isReadyForAudio = AtomicBoolean(false)
+    private val isIceConnected = AtomicBoolean(false)
+    private val hasFirstVideoFrame = AtomicBoolean(false)
+    private var mediaWatchdogJob: Job? = null
+    private var probedVideoTrack: VideoTrack? = null
+
+    private val frameProbeSink = VideoSink { _: VideoFrame? ->
+        if (hasFirstVideoFrame.compareAndSet(false, true)) {
+            Log.d(TAG, "Première image vidéo Simli reçue !")
+            updateLiveReadiness()
+        }
+    }
 
     private val _state = MutableStateFlow(SimliAvatarState.IDLE)
     val state: StateFlow<SimliAvatarState> = _state.asStateFlow()
@@ -158,7 +174,54 @@ class SimliVideoAvatarManager(context: Context) {
 
     fun getEglContext(): EglBase.Context? = eglBase?.eglBaseContext
 
-    fun isStreamingAudioReady(): Boolean = isActive.get() && isReadyForAudio.get() && webSocket != null
+    fun isStreamingAudioReady(): Boolean =
+        isActive.get() &&
+            isReadyForAudio.get() &&
+            isIceConnected.get() &&
+            hasFirstVideoFrame.get() &&
+            webSocket != null
+
+    private fun updateLiveReadiness() {
+        if (isActive.get() && isReadyForAudio.get() && isIceConnected.get() && hasFirstVideoFrame.get()) {
+            mediaWatchdogJob?.cancel()
+            ensureSpeakerphoneIfNoHeadset()
+            _errorNotice.value = null
+            _state.value = SimliAvatarState.LIVE
+        }
+    }
+
+    private fun attachFrameProbe(track: VideoTrack) {
+        track.setEnabled(true)
+        if (probedVideoTrack !== track) {
+            try { probedVideoTrack?.removeSink(frameProbeSink) } catch (_: Throwable) {}
+            probedVideoTrack = track
+            try { track.addSink(frameProbeSink) } catch (_: Throwable) {}
+        }
+        _remoteVideoTrack.value = track
+    }
+
+    private fun ensureSpeakerphoneIfNoHeadset() {
+        try {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val hasExternal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                    dev.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        dev.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isWiredHeadsetOn || am.isBluetoothA2dpOn
+            }
+            if (!hasExternal) {
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = true
+            }
+        } catch (_: Throwable) {}
+    }
 
     fun start(faceId: String = ApiKeyManager.SIMLI_SARA_FACE_ID) {
         if (isActive.getAndSet(true)) return
@@ -177,6 +240,8 @@ class SimliVideoAvatarManager(context: Context) {
         _isAvatarSpeaking.value = false
         _remoteVideoTrack.value = null
         isReadyForAudio.set(false)
+        isIceConnected.set(false)
+        hasFirstVideoFrame.set(false)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         connectJob = scope.launch {
@@ -223,12 +288,23 @@ class SimliVideoAvatarManager(context: Context) {
 
             override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
                 Log.d(TAG, "Simli ICE state: $newState")
-                if (newState == PeerConnection.IceConnectionState.FAILED ||
-                    newState == PeerConnection.IceConnectionState.CLOSED
-                ) {
-                    if (isActive.get() && _state.value == SimliAvatarState.LIVE) {
-                        _state.value = SimliAvatarState.ERROR
+                when (newState) {
+                    PeerConnection.IceConnectionState.CONNECTED,
+                    PeerConnection.IceConnectionState.COMPLETED -> {
+                        isIceConnected.set(true)
+                        ensureSpeakerphoneIfNoHeadset()
+                        updateLiveReadiness()
                     }
+                    PeerConnection.IceConnectionState.DISCONNECTED,
+                    PeerConnection.IceConnectionState.FAILED,
+                    PeerConnection.IceConnectionState.CLOSED -> {
+                        isIceConnected.set(false)
+                        if (isActive.get() && newState != PeerConnection.IceConnectionState.DISCONNECTED) {
+                            _errorNotice.value = "Flux vidéo Simli interrompu par le réseau ou VPN • Voix active"
+                            _state.value = SimliAvatarState.ERROR
+                        }
+                    }
+                    else -> {}
                 }
             }
 
@@ -240,14 +316,23 @@ class SimliVideoAvatarManager(context: Context) {
                 }
             }
 
-            override fun onIceCandidate(candidate: IceCandidate?) {}
+            override fun onIceCandidate(candidate: IceCandidate?) {
+                val sdp = candidate?.sdp ?: return
+                if (sdp.contains("typ relay", ignoreCase = true) && !iceCompleteDeferred.isCompleted) {
+                    scope.launch {
+                        delay(450L)
+                        if (!iceCompleteDeferred.isCompleted) {
+                            iceCompleteDeferred.complete(true)
+                        }
+                    }
+                }
+            }
 
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
 
             override fun onAddStream(stream: MediaStream?) {
                 stream?.videoTracks?.firstOrNull()?.let { track ->
-                    track.setEnabled(true)
-                    _remoteVideoTrack.value = track
+                    attachFrameProbe(track)
                 }
                 stream?.audioTracks?.firstOrNull()?.let { audio ->
                     audio.setEnabled(true)
@@ -264,8 +349,7 @@ class SimliVideoAvatarManager(context: Context) {
             override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
                 val track = receiver?.track()
                 if (track is VideoTrack) {
-                    track.setEnabled(true)
-                    _remoteVideoTrack.value = track
+                    attachFrameProbe(track)
                 } else if (track is AudioTrack) {
                     track.setEnabled(true)
                     track.setVolume(1.0)
@@ -275,8 +359,7 @@ class SimliVideoAvatarManager(context: Context) {
             override fun onTrack(transceiver: RtpTransceiver?) {
                 val track = transceiver?.receiver?.track()
                 if (track is VideoTrack) {
-                    track.setEnabled(true)
-                    _remoteVideoTrack.value = track
+                    attachFrameProbe(track)
                 } else if (track is AudioTrack) {
                     track.setEnabled(true)
                     track.setVolume(1.0)
@@ -328,8 +411,8 @@ class SimliVideoAvatarManager(context: Context) {
         )
         setLocalDeferred.await()
 
-        // Attendre la collecte ICE complète (jusqu'à 1.4s max) pour envoyer un SDP complet sans trickle
-        withTimeoutOrNull(1_400L) {
+        // Attendre la collecte ICE (STUN/TURN) jusqu'à 4.2s pour fonctionner aussi sur 4G/VPN sans trickle
+        withTimeoutOrNull(4_200L) {
             iceCompleteDeferred.await()
         }
         val finalOffer = pc.localDescription ?: rawOffer
@@ -357,11 +440,20 @@ class SimliVideoAvatarManager(context: Context) {
                     when {
                         trimmed == "START" -> {
                             isReadyForAudio.set(true)
-                            _state.value = SimliAvatarState.LIVE
-                            // 160ms de silence initial (16kHz * 2 octets * 0.16s) pour amorcer l'affichage WebRTC
+                            // 160ms de silence initial (16kHz * 2 octets * 0.16s) pour amorcer le flux vidéo WebRTC
                             try {
                                 webSocket.send(ByteString.of(*ByteArray(5120)))
                             } catch (_: Throwable) {}
+                            updateLiveReadiness()
+                            mediaWatchdogJob?.cancel()
+                            mediaWatchdogJob = scope.launch {
+                                delay(10_000L)
+                                if (isActive.get() && !hasFirstVideoFrame.get()) {
+                                    Log.w(TAG, "Aucune image vidéo WebRTC Simli reçue après 10s (réseau/VPN)")
+                                    _errorNotice.value = "Flux vidéo Simli bloqué par le réseau ou VPN • Voix active"
+                                    _state.value = SimliAvatarState.ERROR
+                                }
+                            }
                         }
                         trimmed == "SPEAK" -> _isAvatarSpeaking.value = true
                         trimmed == "SILENT" -> _isAvatarSpeaking.value = false
@@ -559,8 +651,14 @@ class SimliVideoAvatarManager(context: Context) {
     }
 
     private fun cleanupConnectionOnly() {
+        mediaWatchdogJob?.cancel()
+        mediaWatchdogJob = null
         isReadyForAudio.set(false)
+        isIceConnected.set(false)
+        hasFirstVideoFrame.set(false)
         _isAvatarSpeaking.value = false
+        try { probedVideoTrack?.removeSink(frameProbeSink) } catch (_: Throwable) {}
+        probedVideoTrack = null
         _remoteVideoTrack.value = null
         try { webSocket?.close(1000, "Closed") } catch (_: Throwable) {}
         webSocket = null
