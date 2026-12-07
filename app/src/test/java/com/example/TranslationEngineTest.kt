@@ -323,6 +323,16 @@ class TranslationEngineTest {
         assertEquals("Haoussa", LanguageDetector.detect("Ƙofa"))
     }
 
+    @Test
+    fun testFrenchNotMisclassifiedAsGermanDioulaOrMoore() {
+        assertEquals("Français", LanguageDetector.detect("Je ne sais pas déjà"))
+        assertEquals("Français", LanguageDetector.detect("Tu es venu lundi du jardin ?"))
+        assertEquals("Français", LanguageDetector.detect("Il ne fait jamais ça"))
+        assertEquals("Français", LanguageDetector.detect("Le monteur vidéo prépare le café"))
+        assertEquals("Allemand", LanguageDetector.detect("Guten Morgen, wie geht es dir?"))
+        assertEquals("Dioula", LanguageDetector.detect("I ni sogoma, ne bɛ taa so"))
+    }
+
     // =========================================================================
     // 9. OTHER KEY DICTIONARY WORDS
     // =========================================================================

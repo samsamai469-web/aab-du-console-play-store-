@@ -1955,17 +1955,52 @@ class SamAiViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // Décodage et redimensionnement sécurisé de l'image
+                // Décodage, correction d'orientation EXIF et redimensionnement sécurisé de l'image
+                var exifRotationDegrees = 0
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { exifStream ->
+                        val exif = android.media.ExifInterface(exifStream)
+                        exifRotationDegrees = when (
+                            exif.getAttributeInt(
+                                android.media.ExifInterface.TAG_ORIENTATION,
+                                android.media.ExifInterface.ORIENTATION_NORMAL
+                            )
+                        ) {
+                            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                            else -> 0
+                        }
+                    }
+                } catch (_: Throwable) {}
+
                 val inputStream = context.contentResolver.openInputStream(uri)
-                val originalBitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
+                val decodedBitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
                 inputStream?.close()
 
-                if (originalBitmap == null) {
+                if (decodedBitmap == null) {
                     withContext(Dispatchers.Main) {
                         _isImageTranslating.value = false
                         _imageErrorMessage.value = "Impossible d'ouvrir l'image sélectionnée."
                     }
                     return@launch
+                }
+
+                val originalBitmap = if (exifRotationDegrees != 0) {
+                    val matrix = android.graphics.Matrix().apply { postRotate(exifRotationDegrees.toFloat()) }
+                    android.graphics.Bitmap.createBitmap(
+                        decodedBitmap,
+                        0,
+                        0,
+                        decodedBitmap.width,
+                        decodedBitmap.height,
+                        matrix,
+                        true
+                    ).also {
+                        if (it != decodedBitmap) decodedBitmap.recycle()
+                    }
+                } else {
+                    decodedBitmap
                 }
 
                 val maxDim = 1280

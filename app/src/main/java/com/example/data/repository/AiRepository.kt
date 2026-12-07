@@ -482,7 +482,8 @@ ${if (localContext.isNotBlank()) "Lexique de référence :\n$localContext" else 
             val apiKey = resolveApiKey()
             val jpegBytes = bitmapToJpegBytes(bitmap)
             val prompt =
-                "Extrais tout le texte visible dans cette image et traduis-le fidèlement en $tgtLang. " +
+                "Extrais fidèlement tout le texte visible dans cette image (en préservant exactement les accents français é, è, ê, à, ç, ù, œ sans les confondre avec d'autres langues) " +
+                    "et traduis-le fidèlement en $tgtLang. " +
                     "Si le texte est en Mooré ou Dioula, donne la traduction précise en Français."
             val contents = listOf(
                 DirectContentInput(
@@ -531,7 +532,8 @@ ${if (localContext.isNotBlank()) "Lexique de référence :\n$localContext" else 
             val resolvedKey = resolveApiKey(apiKey)
             val jpegBytes = bitmapToJpegBytes(bitmap)
             val prompt =
-                "Extrais le texte visible et traduis-le de $sourceLang vers $targetLang. " +
+                "Extrais exactement tout le texte visible (en reconnaissant fidèlement le français et ses accents é, è, ê, à, ç, ù, œ lorsque le texte est en français, sans le confondre avec l'anglais ou l'allemand) " +
+                    "et traduis-le de $sourceLang vers $targetLang. " +
                     "Réponds sous la forme: TEXTE EXTRAIT: [texte]\nTRADUCTION: [traduction]"
             val contents = listOf(
                 DirectContentInput(

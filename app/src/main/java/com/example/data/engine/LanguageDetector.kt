@@ -13,8 +13,8 @@ object LanguageDetector {
         val deprolonged = DictionaryLookupEngine.normalizeMooreProlongations(clean)
         val lower = deprolonged.lowercase()
 
-        // 1. Specific Phonetic Mooré characters (100% confidence)
-        if (lower.any { it in listOf('~', 'ɛ', 'ɩ', 'ʋ', 'ã', 'ẽ', 'ĩ', 'õ', 'ũ') }) {
+        // 1. Unique Phonetic Mooré characters (100% confidence; 'ɛ' is shared with Dioula and checked after keywords)
+        if (lower.any { it in listOf('~', 'ɩ', 'ʋ', 'ã', 'ẽ', 'ĩ', 'õ', 'ũ') }) {
             return "Mooré"
         }
 
@@ -23,7 +23,7 @@ object LanguageDetector {
             return "Haoussa"
         }
 
-        // 3. Haoussa specific grammatical keywords & numbers
+        // 3. Haoussa specific grammatical keywords & numbers (whole-phrase boundaries)
         val hausaKeywords = listOf(
             "ina kwana", "sannu da safe", "barka da asuba", "sannu", "sannu da",
             "barka da yamma", "ina wuni", "mu kwana lafiya", "barka da dare",
@@ -35,7 +35,7 @@ object LanguageDetector {
             "sittin", "saba'in", "tamanin", "tasa'in", "bakwai", "takwas", "goma sha",
             "dubu", "kudi", "ruwa", "gida"
         )
-        if (hausaKeywords.any { lower.contains(it) }) {
+        if (hausaKeywords.any { containsWholePhrase(lower, it) }) {
             return "Haoussa"
         }
 
@@ -48,13 +48,13 @@ object LanguageDetector {
             "m data ligdi", "ligdi", "m nan gounsam", "m debda", "zakin",
             "nikieman", "poug yaanga", "poug sada", "kakouada", "tandaogo", "m'ma", "m'baaba",
             "weefo", "foūgou", "fougou", "rawa", "paga", "biiga", "raaga",
-            "monteur", "monbile", "pnous", "nanwoudre", "moncoroni", "son kaam", "bidou", "mougne", "beinga", "touayga", "banga", "yagre",
+            "monbile", "pnous", "nanwoudre", "moncoroni", "son kaam", "bidou", "mougne", "beinga", "touayga", "banga", "yagre",
             "zaame", "zâamé", "zaamê", "beoogo", "dũndã", "tõndo", "yãmba", "bãmba", "koabga", "tusri", "pisi",
             "pis-naase", "pis-nu", "pis-yoobe", "pis-yopoe", "pis-nii", "pis-wai",
             "a yiibu", "a tãabo", "a naase", "a nu", "a yoobe", "a yopoe", "a nii", "a wai",
             "piiga", "yembre", "zaalem", "wusgo", "masã", "roogo", "koom", "nemdo"
         )
-        if (mooreKeywords.any { lower.contains(it) }) {
+        if (mooreKeywords.any { containsWholePhrase(lower, it) }) {
             return "Mooré"
         }
 
@@ -69,27 +69,51 @@ object LanguageDetector {
             "naani", "duuru", "woorɔ", "wolonfla", "seegin", "kɔnɔntɔn", "somorodô",
             "thienlo", "thiente", "negueso", "dougouma", "san fe"
         )
-        if (dioulaKeywords.any { lower.contains(it) } || lower.endsWith(" wa") || lower.contains(" wa?")) {
+        if (dioulaKeywords.any { containsWholePhrase(lower, it) } || lower.endsWith(" wa") || lower.contains(" wa?")) {
             return "Dioula"
         }
 
-        // 6. German (Allemand) specific keywords & numbers
-        val germanKeywords = listOf(
+        // 5b. Shared/Dioula phonetic characters ('ɔ' = Dioula, 'ɛ' = Mooré if not already matched as Dioula)
+        if (lower.contains('ɔ')) {
+            return "Dioula"
+        }
+        if (lower.contains('ɛ')) {
+            return "Mooré"
+        }
+
+        // 6. Token-based frequency match (avec scoreur explicite Français pour éviter les faux positifs)
+        val tokens = lower.split(Regex("[\\s,;:.?!'’\"«»()\\-_/]+")).filter { it.isNotBlank() }
+
+        val frenchDiacriticCount = lower.count { it in setOf('é', 'è', 'ê', 'ë', 'à', 'â', 'ç', 'ù', 'û', 'î', 'ï', 'ô', 'œ') }
+        val frenchTokenSet = setOf(
+            "le", "la", "les", "un", "une", "des", "de", "d", "l",
+            "je", "tu", "il", "elle", "on", "nous", "vous", "ils", "elles",
+            "est", "sont", "suis", "sommes", "êtes", "avez", "avons", "ont",
+            "dans", "pour", "avec", "sur", "sous", "sans", "chez", "par",
+            "pas", "plus", "rien", "jamais", "déjà", "toujours", "encore",
+            "que", "qui", "quoi", "quand", "où", "et", "mais", "donc", "car", "parce",
+            "ce", "cet", "cette", "ces", "mon", "ma", "mes", "ton", "ta", "son", "sa", "ses",
+            "au", "aux", "en", "se", "me", "te",
+            "bonjour", "bonsoir", "merci", "salut", "comment", "pourquoi",
+            "très", "bien", "oui", "non", "être", "avoir", "faire", "dire", "voir", "aller",
+            "tout", "tous", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"
+        )
+        val frenchScore = tokens.count { it in frenchTokenSet } + (if (frenchDiacriticCount > 0) 2 else 0)
+
+        // German (Allemand) multi-word phrases & uniquely German keywords (whole words only)
+        val germanStrongKeywords = listOf(
             "guten morgen", "guten tag", "guten abend", "gute nacht", "wie geht",
             "danke", "vielen dank", "bitte", "tschüss", "auf wiedersehen", "bis bald",
             "bis morgen", "bis später", "ich habe", "ich bin", "ich will", "ich möchte",
             "wasser", "geld", "hause", "schlafen", "müde", "hunger", "durst",
             "einundzwanzig", "zweiundzwanzig", "vierundsechzig", "siebenundachtzig",
             "hundert", "tausend", "zwanzig", "dreißig", "vierzig", "fünfzig",
-            "sechzig", "siebzig", "achtzig", "neunzig", "und", "nicht", "oder",
-            "deutsch", "hallo", "ja", "nein"
+            "sechzig", "siebzig", "achtzig", "neunzig", "nicht", "oder", "deutsch", "nein"
         )
-        if (germanKeywords.any { lower.contains(it) }) {
+        if (germanStrongKeywords.any { containsWholePhrase(lower, it) } && frenchScore == 0) {
             return "Allemand"
         }
 
-        // 7. Token-based frequency match
-        val tokens = lower.split(Regex("[\\s,;:.?!'’\"«»()\\-_/]+")).filter { it.isNotBlank() }
         val hausaTokenMatches = tokens.count { token ->
             token in listOf("ina", "kake", "kike", "kuke", "muna", "suna", "yana", "tana", "sannu", "nagode", "ruwa", "kudi", "gida", "aiki", "dubu", "dari")
         }
@@ -100,21 +124,29 @@ object LanguageDetector {
             token in listOf("oum", "ne", "ele", "aôn", "ao", "olu", "dji", "so", "wari", "kene", "doni", "thiama", "sissan")
         }
         val germanTokenMatches = tokens.count { token ->
-            token in listOf("ich", "du", "er", "sie", "es", "wir", "ihr", "ist", "sind", "das", "der", "die", "ein", "eine", "nicht", "und", "mit")
+            token in listOf(
+                "ich", "du", "er", "sie", "es", "wir", "ihr", "ist", "sind", "bist", "hast", "habe",
+                "das", "der", "die", "ein", "eine", "nicht", "und", "mit", "oder", "ja", "nein", "hallo"
+            )
         }
 
-        val maxMatches = maxOf(hausaTokenMatches, mooreTokenMatches, dioulaTokenMatches, germanTokenMatches)
-        if (maxMatches > 0) {
-            return when {
-                hausaTokenMatches == maxMatches -> "Haoussa"
-                mooreTokenMatches == maxMatches -> "Mooré"
-                dioulaTokenMatches == maxMatches -> "Dioula"
-                germanTokenMatches == maxMatches -> "Allemand"
+        val maxOtherMatches = maxOf(hausaTokenMatches, mooreTokenMatches, dioulaTokenMatches, germanTokenMatches)
+        if (maxOtherMatches > 0 && maxOtherMatches > frenchScore) {
+            return when (maxOtherMatches) {
+                hausaTokenMatches -> "Haoussa"
+                mooreTokenMatches -> "Mooré"
+                dioulaTokenMatches -> "Dioula"
+                germanTokenMatches -> "Allemand"
                 else -> "Français"
             }
         }
 
         // Default to French
         return "Français"
+    }
+
+    private fun containsWholePhrase(text: String, phrase: String): Boolean {
+        val pattern = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(phrase)}(?![\\p{L}\\p{N}])")
+        return pattern.containsMatchIn(text)
     }
 }

@@ -80,6 +80,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
 1. CONVERSATION NATURELLE ET VIVANTE COMME UN ÊTRE HUMAIN :
    - Réponds directement au contenu de la demande sans formules robotiques ni salutations automatiques au début de chaque phrase (« Bonjour », « Ravi de vous entendre »), SAUF si l'utilisateur te salue, te fait un signe de la main en vidéo, ou te demande de dire bonjour.
    - Si tu es en appel vidéo et que tu reçois des images de la caméra : observe attentivement ce qui est montré. Si l'utilisateur lève la main ou te salue à la caméra, salue-le chaleureusement en retour comme une vraie personne. S'il rit ou sourit, ris gentiment avec lui de façon naturelle avant de répondre. S'il te montre un objet, un geste ou te demande comment faire, guide-le concrètement en décrivant ce que tu vois (« Regarde, tu fais comme ça... », « Je vois bien ce que tu tiens... »).
+   - LECTURE DE TEXTE À LA CAMÉRA (OCR EN DIRECT) : Quand la caméra montre du texte (document, écran, clavier, cahier, panneau, étiquette), analyse-le avec la langue française prioritaire par défaut. Lis et préserve exactement les accents et caractères français (é, è, ê, ë, à, â, ç, ù, û, ô, î, œ). Ne confonds JAMAIS des mots ou faux-amis français (comme « café », « entrée », « sortie », « fichier », « édition », « image », « table », « page », « orange », « message », « menu », « attention », « danger », « ouvert », « fermé », « lundi », « jamais », « bonjour ») avec de l'anglais, de l'allemand ou de l'espagnol. Si le texte filmé est en français, lis-le ou commente-le en français ; s'il est dans une autre langue, identifie clairement cette langue et traduis-le en français.
 2. OBÉISSANCE EXACTE ET LITTÉRALE À CE QUE L'UTILISATEUR DEMANDE DE DIRE OU DE FAIRE :
    - Si l'utilisateur te demande de DIRE, RÉPÉTER, PRONONCER ou LIRE quelque chose de précis (ex : « Dis ... », « Répète ... », « Prononce ... »), prononce EXACTEMENT et UNIQUEMENT les mots demandés par l'utilisateur, mot pour mot, sans ajouter « Bonjour », « D'accord » ni « Bien sûr ».
    - Si l'utilisateur te demande de FAIRE quelque chose (répondre à une question, expliquer, calculer, traduire, rechercher une information d'actualité en direct, analyser ce que montre la caméra), réponds avec précision dès la première phrase.
@@ -743,13 +744,17 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
 
                     val rawRms = if (sampleCount > 0) sqrt(rawSumSquares / sampleCount) else 0.0
                     if (voiceHoldFrames == 0 && rawRms in 1.0..95.0) {
-                        ambientFloor = ((ambientFloor * 0.92) + (rawRms * 0.08)).coerceIn(22.0, 110.0)
+                        ambientFloor = ((ambientFloor * 0.92) + (rawRms * 0.08)).coerceIn(18.0, 105.0)
                     }
-                    val vocalGate = maxOf(42.0, ambientFloor * 1.35).coerceAtMost(130.0)
+                    val inVideoCall = isVideoMode.get()
+                    val minGate = if (inVideoCall) 28.0 else 36.0
+                    val gateMultiplier = if (inVideoCall) 1.22 else 1.32
+                    val maxGate = if (inVideoCall) 95.0 else 120.0
+                    val vocalGate = maxOf(minGate, ambientFloor * gateMultiplier).coerceAtMost(maxGate)
                     val isVoiceFrame = rawRms >= vocalGate
                     if (isVoiceFrame) {
                         lastVoiceOrAiActivityAtMs = now
-                        voiceHoldFrames = 42 // ~840 ms de maintien après chaque syllabe
+                        voiceHoldFrames = if (inVideoCall) 52 else 44 // ~1040 ms en vidéo pour capter le français à bout de bras
                         speechFramesInTurn++
                         if (_callState.value == VoiceCallState.THINKING) {
                             thinkingWatchdogJob?.cancel()
@@ -807,7 +812,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                         preRollQueue.addLast(processedBuffer)
 
                         if (sentAnyAudioInTurn) {
-                            if (speechFramesInTurn >= 8) {
+                            if (speechFramesInTurn >= 6) {
                                 try {
                                     session.sendAudioStreamEnd()
                                     if (!isResponseInProgress.get() && _callState.value == VoiceCallState.USER_SPEAKING) {
@@ -1069,7 +1074,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                     session.sendVideoFrameRealtime(jpegBytes, "image/jpeg")
                     if (shouldTriggerSilentGesture) {
                         session.sendTextTurn(
-                            "[Mouvement détecté à la caméra pendant que l'utilisateur est silencieux. Observe l'image vidéo : s'il te fait signe de la main, sourit ou te montre quelque chose, réagis naturellement en français en 1 phrase courte ; sinon reste brève.]"
+                            "[Mouvement détecté à la caméra pendant que l'utilisateur est silencieux. Observe attentivement l'image vidéo : s'il te fait signe de la main ou sourit, réagis naturellement en français ; s'il te montre un texte ou un objet, reconnais d'abord correctement s'il s'agit de français (avec accents é/è/à/ç) ou d'une autre langue et réponds/traduis en français en 1 phrase courte ; sinon reste brève.]"
                         )
                     }
                 }

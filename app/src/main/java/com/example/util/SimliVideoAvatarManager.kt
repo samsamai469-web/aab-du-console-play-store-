@@ -52,6 +52,10 @@ import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SoftwareVideoDecoderFactory
+import org.webrtc.VideoCodecInfo
+import org.webrtc.VideoDecoder
+import org.webrtc.VideoDecoderFactory
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
@@ -98,6 +102,35 @@ internal fun resample24kTo16kPcm(pcm24k: ByteArray): ByteArray {
         out[i * 2 + 1] = ((interpolated shr 8) and 0xFF).toByte()
     }
     return out
+}
+
+/**
+ * Fabrique de décodeurs vidéo donnant priorité au décodage logiciel I420 (VP8/VP9/AV1)
+ * pour éviter les artefacts couleur (pixels verts/roses/chrominance décalée) fréquents sur
+ * les décodeurs matériels MediaCodec (Kirin/MediaTek/Mali), tout en conservant le repli matériel
+ * pour les flux H.264 si nécessaire.
+ */
+private class SoftwareFirstVideoDecoderFactory(
+    eglContext: EglBase.Context
+) : VideoDecoderFactory {
+    private val softwareFactory = SoftwareVideoDecoderFactory()
+    private val hardwareFallbackFactory = DefaultVideoDecoderFactory(eglContext)
+
+    override fun createDecoder(videoCodecInfo: VideoCodecInfo): VideoDecoder? {
+        return softwareFactory.createDecoder(videoCodecInfo)
+            ?: hardwareFallbackFactory.createDecoder(videoCodecInfo)
+    }
+
+    override fun getSupportedCodecs(): Array<VideoCodecInfo> {
+        val merged = LinkedHashMap<String, VideoCodecInfo>()
+        for (codec in softwareFactory.supportedCodecs) {
+            merged["${codec.name}:${codec.params}"] = codec
+        }
+        for (codec in hardwareFallbackFactory.supportedCodecs) {
+            merged.putIfAbsent("${codec.name}:${codec.params}", codec)
+        }
+        return merged.values.toTypedArray()
+    }
 }
 
 /**
@@ -373,7 +406,26 @@ class SimliVideoAvatarManager(context: Context) {
 
         val recvOnlyInit = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
         pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, recvOnlyInit)
-        pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, recvOnlyInit)
+        val videoTransceiver = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, recvOnlyInit)
+        try {
+            val videoCaps = factory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+            val allCodecs = videoCaps?.codecs.orEmpty()
+            if (allCodecs.isNotEmpty()) {
+                // Prioriser VP8/VP9 (décodés proprement en logiciel I420) avant H.264 matériel
+                val prioritized = allCodecs.sortedBy { codec ->
+                    when (codec.name.uppercase()) {
+                        "VP8" -> 0
+                        "VP9" -> 1
+                        "AV1" -> 2
+                        "H264" -> 3
+                        else -> 4
+                    }
+                }
+                videoTransceiver.setCodecPreferences(prioritized)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Préférence codec VP8 ignorée : ${t.message}")
+        }
 
         val constraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
@@ -553,7 +605,7 @@ class SimliVideoAvatarManager(context: Context) {
         if (peerConnectionFactory == null) {
             peerConnectionFactory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(audioDeviceModule)
-                .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglCtx))
+                .setVideoDecoderFactory(SoftwareFirstVideoDecoderFactory(eglCtx))
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
                 .createPeerConnectionFactory()
         }

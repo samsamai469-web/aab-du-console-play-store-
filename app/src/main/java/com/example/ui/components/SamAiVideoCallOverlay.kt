@@ -1,27 +1,30 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.util.Log
 import android.util.Size
+import android.view.TextureView
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.TorchState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -31,9 +34,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,20 +91,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -118,14 +115,17 @@ import com.example.util.SimliAvatarState
 import com.example.util.UserErrorSanitizer
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
+import org.webrtc.EglRenderer
+import org.webrtc.GlRectDrawer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.sin
 
 private const val VIDEO_CALL_TAG = "SamAiVideoCall"
@@ -732,7 +732,7 @@ fun SamAiVideoAvatarPane(
     onTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val density = LocalDensity.current
+    val context = LocalContext.current
     val isSpeaking = callState == VoiceCallState.SAM_SPEAKING
     val hasLiveSimliVideo = simliState == SimliAvatarState.LIVE &&
         simliVideoTrack != null &&
@@ -779,30 +779,6 @@ fun SamAiVideoAvatarPane(
         }
     }
 
-    val restDimTarget = if (gesture == AvatarGesture.RESTING_NAP) 0.72f else 1f
-    val brightnessGain by animateFloatAsState(
-        targetValue = restDimTarget + (if (isSpeaking) smoothedLevel * 0.06f else 0f),
-        animationSpec = tween(durationMillis = 700),
-        label = "avatarBrightness"
-    )
-
-    val colorMatrix = remember(brightnessGain, gesture) {
-        val sat = if (gesture == AvatarGesture.RESTING_NAP) 0.88f else 1.0f
-        ColorMatrix().apply {
-            setToSaturation(sat)
-            timesAssign(
-                ColorMatrix(
-                    floatArrayOf(
-                        brightnessGain, 0f, 0f, 0f, 0f,
-                        0f, brightnessGain, 0f, 0f, 0f,
-                        0f, 0f, brightnessGain, 0f, 0f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-            )
-        }
-    }
-
     val borderColor by animateColorAsState(
         targetValue = when {
             gesture == AvatarGesture.RESTING_NAP -> Color(0xFF7986CB).copy(alpha = 0.55f)
@@ -816,7 +792,7 @@ fun SamAiVideoAvatarPane(
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = if (hasLiveSimliVideo) Color.Transparent else Color(0xFF28282E),
+        color = if (hasLiveSimliVideo) Color(0xFF10131A) else Color(0xFF28282E),
         border = BorderStroke(1.5.dp, borderColor),
         shadowElevation = if (hasLiveSimliVideo) 0.dp else 6.dp,
         modifier = modifier
@@ -848,57 +824,32 @@ fun SamAiVideoAvatarPane(
                 )
         ) {
             if (hasLiveSimliVideo) {
-                var rendererRef by remember { mutableStateOf<SurfaceViewRenderer?>(null) }
-                var initializedEgl by remember { mutableStateOf<EglBase.Context?>(null) }
+                val rendererView = remember(context) { SimliTextureVideoView(context) }
 
                 AndroidView(
-                    factory = { ctx ->
-                        SurfaceViewRenderer(ctx).apply {
-                            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                            setEnableHardwareScaler(true)
-                            setMirror(false)
-                            rendererRef = this
-                        }
-                    },
+                    factory = { rendererView },
                     modifier = Modifier.fillMaxSize()
                 )
 
-                DisposableEffect(rendererRef, simliEglContext, simliVideoTrack) {
-                    val renderer = rendererRef ?: return@DisposableEffect onDispose {}
+                DisposableEffect(rendererView, simliEglContext, simliVideoTrack) {
                     val track = simliVideoTrack
                     val egl = simliEglContext
-                    if (initializedEgl !== egl) {
-                        try {
-                            if (initializedEgl != null) {
-                                renderer.release()
-                            }
-                            renderer.init(egl, null)
-                            initializedEgl = egl
-                        } catch (t: Throwable) {
-                            Log.w(VIDEO_CALL_TAG, "Init SurfaceViewRenderer : ${t.message}")
-                        }
-                    }
-                    if (initializedEgl != null) {
-                        try {
-                            track.addSink(renderer)
-                        } catch (t: Throwable) {
-                            Log.w(VIDEO_CALL_TAG, "addSink Simli : ${t.message}")
-                        }
+                    rendererView.ensureInitialized(egl)
+                    try {
+                        track.addSink(rendererView)
+                    } catch (t: Throwable) {
+                        Log.w(VIDEO_CALL_TAG, "addSink Simli : ${t.message}")
                     }
                     onDispose {
                         try {
-                            track.removeSink(renderer)
+                            track.removeSink(rendererView)
                         } catch (_: Throwable) {}
                     }
                 }
 
-                DisposableEffect(Unit) {
+                DisposableEffect(rendererView) {
                     onDispose {
-                        try {
-                            rendererRef?.release()
-                        } catch (_: Throwable) {}
-                        rendererRef = null
-                        initializedEgl = null
+                        rendererView.releaseRenderer()
                     }
                 }
             } else {
@@ -1216,7 +1167,7 @@ fun CameraXLivePreviewPane(
                     val analysisResolutionSelector = ResolutionSelector.Builder()
                         .setResolutionStrategy(
                             ResolutionStrategy(
-                                Size(480, 360),
+                                Size(1280, 960),
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                             )
                         )
@@ -1271,6 +1222,17 @@ fun CameraXLivePreviewPane(
                         imageAnalysis
                     )
                     boundCamera = camera
+                    // Autofocus continu centré au démarrage pour garder le texte net à la caméra
+                    try {
+                        val centerPoint = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(0.5f, 0.5f)
+                        val afAction = FocusMeteringAction.Builder(
+                            centerPoint,
+                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                        )
+                            .setAutoCancelDuration(4, TimeUnit.SECONDS)
+                            .build()
+                        camera.cameraControl.startFocusAndMetering(afAction)
+                    } catch (_: Throwable) {}
                     val flashAvailable = camera.cameraInfo.hasFlashUnit()
                     currentOnFlashChanged(flashAvailable)
                     if (currentTorchEnabled && currentLensFacing == CameraSelector.LENS_FACING_BACK && flashAvailable) {
@@ -1364,7 +1326,23 @@ fun CameraXLivePreviewPane(
             } else {
                 AndroidView(
                     factory = { previewView },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(boundCamera, previewView) {
+                            detectTapGestures { offset ->
+                                val cam = boundCamera ?: return@detectTapGestures
+                                try {
+                                    val point = previewView.meteringPointFactory.createPoint(offset.x, offset.y)
+                                    val action = FocusMeteringAction.Builder(
+                                        point,
+                                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                                    )
+                                        .setAutoCancelDuration(4, TimeUnit.SECONDS)
+                                        .build()
+                                    cam.cameraControl.startFocusAndMetering(action)
+                                } catch (_: Throwable) {}
+                            }
+                        }
                 )
             }
 
@@ -1472,7 +1450,7 @@ private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
         rawBitmap
     }
 
-    val maxDim = 480
+    val maxDim = 960
     val scaledBitmap = if (uprightBitmap.width > maxDim || uprightBitmap.height > maxDim) {
         val ratio = minOf(maxDim.toFloat() / uprightBitmap.width, maxDim.toFloat() / uprightBitmap.height)
         Bitmap.createScaledBitmap(
@@ -1489,10 +1467,109 @@ private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
 
     return try {
         ByteArrayOutputStream().use { out ->
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 68, out)
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 84, out)
             out.toByteArray()
         }
     } finally {
         scaledBitmap.recycle()
+    }
+}
+
+/**
+ * Vue TextureView + EglRenderer dédiée à l'avatar vidéo Simli.
+ * Évite le rendu HWComposer/SurfaceView superposé avec setEnableHardwareScaler(true)
+ * qui provoque des points ou bandes colorées mouvantes dans un Dialog Compose arrondi.
+ */
+private class SimliTextureVideoView(context: Context) :
+    TextureView(context),
+    VideoSink,
+    TextureView.SurfaceTextureListener {
+
+    private val eglRenderer = EglRenderer("SimliAvatar")
+
+    @Volatile
+    private var isEglInitialized = false
+    private var initializedContext: EglBase.Context? = null
+
+    init {
+        surfaceTextureListener = this
+        isOpaque = true
+    }
+
+    fun ensureInitialized(eglContext: EglBase.Context) {
+        if (isEglInitialized && initializedContext === eglContext) {
+            return
+        }
+        if (isEglInitialized) {
+            releaseRenderer()
+        }
+        try {
+            eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+            eglRenderer.setMirror(false)
+            isEglInitialized = true
+            initializedContext = eglContext
+            if (width > 0 && height > 0) {
+                eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
+            }
+            val currentSurface = surfaceTexture
+            if (isAvailable && currentSurface != null) {
+                eglRenderer.createEglSurface(currentSurface)
+            }
+        } catch (t: Throwable) {
+            Log.w(VIDEO_CALL_TAG, "Init SimliTextureVideoView : ${t.message}")
+            isEglInitialized = false
+            initializedContext = null
+        }
+    }
+
+    override fun onFrame(frame: VideoFrame) {
+        if (isEglInitialized) {
+            eglRenderer.onFrame(frame)
+        }
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        if (isEglInitialized) {
+            eglRenderer.createEglSurface(surface)
+            if (width > 0 && height > 0) {
+                eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
+            }
+        }
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        if (isEglInitialized && width > 0 && height > 0) {
+            eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
+        }
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        if (isEglInitialized) {
+            val latch = CountDownLatch(1)
+            eglRenderer.releaseEglSurface { latch.countDown() }
+            try {
+                latch.await(250L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {}
+        }
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+
+    fun releaseRenderer() {
+        if (!isEglInitialized) return
+        isEglInitialized = false
+        initializedContext = null
+        try {
+            eglRenderer.clearImage()
+        } catch (_: Throwable) {}
+        val latch = CountDownLatch(1)
+        try {
+            eglRenderer.releaseEglSurface { latch.countDown() }
+            latch.await(250L, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {}
+        try {
+            eglRenderer.release()
+        } catch (_: Throwable) {}
     }
 }
