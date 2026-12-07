@@ -18,6 +18,7 @@ import com.example.data.local.ApiKeyManager
 import com.example.data.remote.DirectContentInput
 import com.example.data.remote.DirectPartInput
 import com.example.data.remote.DirectSpeechConfig
+import com.example.data.remote.GeminiApiHttpException
 import com.example.data.remote.GoogleGeminiDirectClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -78,13 +79,14 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         private const val UNIFIED_GOOGLE_MALE_VOICE = "Puck"
         private const val CACHE_PREFIX = "sam_tts_google_v11_"
         private const val FIRST_CHUNK_TIMEOUT_MS = 10_500L
-        private const val PER_MODEL_FIRST_CHUNK_TIMEOUT_MS = 2_400L
+        private const val PER_MODEL_FIRST_CHUNK_TIMEOUT_MS = 1_600L
         private const val INTER_CHUNK_STALL_TIMEOUT_MS = 4_000L
         private const val NEURAL_COOLDOWN_MS = 30_000L
         private const val MAX_CONSECUTIVE_NEURAL_FAILURES = 2
 
         @Volatile
         private var preferredWorkingTtsModel: String? = null
+        private val unavailableTtsModels = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
         @Volatile
         private var consecutiveNeuralFailures: Int = 0
@@ -1284,7 +1286,8 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             SECONDARY_TTS_MODEL,
             TERTIARY_TTS_MODEL,
             FALLBACK_TTS_MODEL
-        ).distinct()
+        ).distinct().filter { it !in unavailableTtsModels }
+            .ifEmpty { listOf(FALLBACK_TTS_MODEL) }
 
         fun isRequestStillValid(): Boolean {
             return !abortedByTimeout.get() &&
@@ -1603,6 +1606,13 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 Log.w("TtsManager", "Flux Google Gemini TTS $modelName annulé (${ce.message}), essai modèle suivant")
             } catch (e: Throwable) {
                 Log.w("TtsManager", "Google Gemini TTS $modelName indisponible: ${e.message}")
+                if (e is GeminiApiHttpException) {
+                    if (e.httpCode == 404 || e.httpCode == 400) {
+                        unavailableTtsModels.add(modelName)
+                    } else if (e.httpCode == 401 || e.httpCode == 403) {
+                        break
+                    }
+                }
             } finally {
                 withContext(NonCancellable) {
                     releaseStreamAudioTrack(localTrack)

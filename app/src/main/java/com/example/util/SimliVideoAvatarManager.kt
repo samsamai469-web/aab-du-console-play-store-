@@ -37,6 +37,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
@@ -687,7 +688,18 @@ class SimliVideoAvatarManager(context: Context) {
         val pcm16k = resample24kTo16kPcm(pcm24kBytes)
         if (pcm16k.isEmpty()) return
         try {
-            ws.send(ByteString.of(*pcm16k))
+            val maxFrameBytes = 4_800 // ~150 ms à 16 kHz mono 16-bit
+            if (pcm16k.size <= maxFrameBytes) {
+                ws.send(ByteString.of(*pcm16k))
+            } else {
+                var offset = 0
+                while (offset < pcm16k.size && isStreamingAudioReady()) {
+                    val len = minOf(maxFrameBytes, pcm16k.size - offset) and 0x7FFFFFFE
+                    if (len <= 0) break
+                    ws.send(pcm16k.toByteString(offset, len))
+                    offset += len
+                }
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "Envoi PCM vers Simli échoué : ${t.message}")
         }

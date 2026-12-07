@@ -1257,7 +1257,7 @@ fun CameraXLivePreviewPane(
                     imageAnalysis.setAnalyzer(analysisExecutor) { imageProxy ->
                         try {
                             val now = System.currentTimeMillis()
-                            if (now - lastProcessedMs >= 850L) {
+                            if (now - lastProcessedMs >= 1_200L) {
                                 lastProcessedMs = now
                                 val currentSample = sampleLumaGrid(imageProxy)
                                 val motionScore = computeMotionDelta(previousLumaSample, currentSample)
@@ -1519,7 +1519,7 @@ private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
         rawBitmap
     }
 
-    val maxDim = 960
+    val maxDim = 512
     val scaledBitmap = if (uprightBitmap.width > maxDim || uprightBitmap.height > maxDim) {
         val ratio = minOf(maxDim.toFloat() / uprightBitmap.width, maxDim.toFloat() / uprightBitmap.height)
         Bitmap.createScaledBitmap(
@@ -1536,7 +1536,7 @@ private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
 
     return try {
         ByteArrayOutputStream().use { out ->
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 84, out)
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 72, out)
             out.toByteArray()
         }
     } finally {
