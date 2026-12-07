@@ -780,13 +780,19 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
-    private fun getCachedVoiceFile(spokenText: String, langCode: String, speed: Float): File {
+    private fun getCachedVoiceFile(
+        spokenText: String,
+        langCode: String,
+        speed: Float,
+        voiceName: String = UNIFIED_GOOGLE_MALE_VOICE
+    ): File {
         val dir = File(appContext.cacheDir, "tts_voice_cache").apply { if (!exists()) mkdirs() }
         val speedTag = "%.2f".format(Locale.US, speed)
-        val normalized = "${langCode}_${UNIFIED_GOOGLE_MALE_VOICE}_${speedTag}_${spokenText.lowercase(Locale.ROOT).trim()}"
+        val safeVoice = voiceName.trim().ifBlank { UNIFIED_GOOGLE_MALE_VOICE }
+        val normalized = "${langCode}_${safeVoice}_${speedTag}_${spokenText.lowercase(Locale.ROOT).trim()}"
         val h1 = normalized.hashCode().toUInt().toString(16)
         val h2 = normalized.reversed().hashCode().toUInt().toString(16)
-        return File(dir, "${CACHE_PREFIX}${langCode}_${UNIFIED_GOOGLE_MALE_VOICE}_${h1}_$h2.wav")
+        return File(dir, "${CACHE_PREFIX}${langCode}_${safeVoice}_${h1}_$h2.wav")
     }
 
     override fun onInit(status: Int) {
@@ -916,6 +922,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         text: String,
         language: String? = null,
         rate: Float = currentSpeechRate,
+        voiceNameOverride: String? = null,
+        onExternalPcm24kChunk: ((ByteArray) -> Unit)? = null,
+        isExternalAvatarSpeaking: (() -> Boolean)? = null,
         onStart: (() -> Unit)? = null,
         onDone: (() -> Unit)? = null,
         onError: (() -> Unit)? = null
@@ -934,6 +943,8 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             onError?.invoke()
             return
         }
+
+        val effectiveVoiceName = voiceNameOverride?.takeIf { it.isNotBlank() } ?: UNIFIED_GOOGLE_MALE_VOICE
 
         activeOnStartCallback = onStart
         activeOnDoneCallback = onDone
@@ -961,7 +972,15 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         }
 
         speechJob = scope.launch {
-            val ok = trySpeakWithNeuralVoice(spokenText, langCode, rate, requestGeneration)
+            val ok = trySpeakWithNeuralVoice(
+                spokenText = spokenText,
+                langCode = langCode,
+                rate = rate,
+                requestGeneration = requestGeneration,
+                voiceName = effectiveVoiceName,
+                onExternalPcm24kChunk = onExternalPcm24kChunk,
+                isExternalAvatarSpeaking = isExternalAvatarSpeaking
+            )
             if (!ok && isActive && requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
                 withContext(Dispatchers.Main) {
                     if (requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
@@ -1125,6 +1144,112 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         } catch (_: Exception) {}
     }
 
+    private fun resamplePcm16MonoTo24k(pcmBytes: ByteArray, srcSampleRate: Int): ByteArray {
+        if (srcSampleRate == 24000 || pcmBytes.size < 4) return pcmBytes
+        val inSamples = pcmBytes.size / 2
+        val outSamples = ((inSamples.toLong() * 24000L) / srcSampleRate.coerceAtLeast(8000)).toInt().coerceAtLeast(1)
+        val out = ByteArray(outSamples * 2)
+        val ratio = srcSampleRate.toDouble() / 24000.0
+        for (i in 0 until outSamples) {
+            val srcPos = i * ratio
+            val idx0 = srcPos.toInt().coerceIn(0, inSamples - 1)
+            val idx1 = (idx0 + 1).coerceIn(0, inSamples - 1)
+            val frac = srcPos - idx0
+            val s0 = ((pcmBytes[idx0 * 2 + 1].toInt() shl 8) or (pcmBytes[idx0 * 2].toInt() and 0xFF))
+            val s1 = ((pcmBytes[idx1 * 2 + 1].toInt() shl 8) or (pcmBytes[idx1 * 2].toInt() and 0xFF))
+            val interp = (s0 + (s1 - s0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            out[i * 2] = (interp and 0xFF).toByte()
+            out[i * 2 + 1] = ((interp shr 8) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    private suspend fun streamCachedWavToExternalSink(
+        cachedFile: File,
+        requestGeneration: Long,
+        onExternalPcm24kChunk: (ByteArray) -> Unit,
+        isExternalAvatarSpeaking: (() -> Boolean)?
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val raw = cachedFile.readBytes()
+            val hasHeader = hasRiffWavHeader(raw) && raw.size >= 44
+            val sampleRate = if (hasHeader) {
+                ByteBuffer.wrap(raw, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceIn(8000, 48000)
+            } else {
+                24000
+            }
+            val startIdx = if (hasHeader) 44 else 0
+            val pcmLen = ((raw.size - startIdx) and 0x7FFFFFFE)
+            if (pcmLen < 200) return@withContext false
+
+            val canStart = withContext(Dispatchers.Main) {
+                if (requestGeneration != activeSpeechGeneration.get() || !isGlobalTtsSpeaking) {
+                    false
+                } else {
+                    releaseMediaPlayer()
+                    isNeuralPlaying = true
+                    SpeechRecognitionManager.pauseAllActiveRecognizersForTts()
+                    true
+                }
+            }
+            if (!canStart) return@withContext false
+
+            mainHandler.post {
+                if (requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
+                    activeOnStartCallback?.invoke()
+                }
+            }
+
+            val pcmPayload = raw.copyOfRange(startIdx, startIdx + pcmLen)
+            val pcm24k = resamplePcm16MonoTo24k(pcmPayload, sampleRate)
+            val chunkSize = 4800 // ~100ms à 24kHz mono 16-bit
+            val startAtMs = System.currentTimeMillis()
+            var offset = 0
+            while (offset < pcm24k.size && isActive && isNeuralPlaying && requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
+                val len = minOf(chunkSize, pcm24k.size - offset) and 0x7FFFFFFE
+                if (len > 0) {
+                    val slice = pcm24k.copyOfRange(offset, offset + len)
+                    updatePcmSoundLevel(slice, 0, slice.size)
+                    onExternalPcm24kChunk(slice)
+                    offset += len
+                }
+                delay(65L)
+            }
+
+            val expectedDurationMs = (pcm24k.size * 1000L) / 48000L
+            var sawAvatarSpeak = false
+            val maxWaitMs = expectedDurationMs + 1_600L
+            while (isActive && isNeuralPlaying && requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
+                val elapsed = System.currentTimeMillis() - startAtMs
+                val avatarSpeaking = try { isExternalAvatarSpeaking?.invoke() == true } catch (_: Throwable) { false }
+                if (avatarSpeaking) sawAvatarSpeak = true
+                if ((sawAvatarSpeak && !avatarSpeaking && elapsed >= (expectedDurationMs * 0.80).toLong()) ||
+                    (elapsed >= expectedDurationMs + 420L && !avatarSpeaking) ||
+                    elapsed >= maxWaitMs
+                ) {
+                    break
+                }
+                delay(40L)
+            }
+
+            if (isNeuralPlaying && requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
+                isNeuralPlaying = false
+                isGlobalTtsSpeaking = false
+                _ttsSoundLevel.value = 0f
+                lastGlobalTtsEndTimeMs = System.currentTimeMillis()
+                val cb = activeOnDoneCallback
+                activeOnDoneCallback = null
+                mainHandler.post { cb?.invoke() }
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w("TtsManager", "Lecture cache vers avatar externe impossible : ${t.message}")
+            isNeuralPlaying = false
+            _ttsSoundLevel.value = 0f
+            false
+        }
+    }
+
     private suspend fun streamAndPlayNeuralVoice(
         spokenText: String,
         langCode: String,
@@ -1132,7 +1257,10 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         cachedFile: File,
         requestGeneration: Long,
         abortedByTimeout: AtomicBoolean,
-        firstAudioSignal: CompletableDeferred<Boolean>
+        firstAudioSignal: CompletableDeferred<Boolean>,
+        voiceName: String = UNIFIED_GOOGLE_MALE_VOICE,
+        onExternalPcm24kChunk: ((ByteArray) -> Unit)? = null,
+        isExternalAvatarSpeaking: (() -> Boolean)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val apiKey = ApiKeyManager.resolveGeminiApiKey(appContext)
         if (apiKey.isBlank()) {
@@ -1172,6 +1300,8 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             var localTrack: AudioTrack? = null
             var receivedFirstAudio = false
             var startedStreamingTrack = false
+            var startedExternalStream = false
+            var firstExternalChunkSentAtMs = 0L
             var compressedFallbackStream: ByteArrayOutputStream? = null
             val fullCacheStream = ByteArrayOutputStream()
             var detectedMimeType = "audio/pcm;rate=24000"
@@ -1182,7 +1312,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             val modelAttemptStartMs = lastChunkReceivedMs
             var streamTimedOutOrStalled = false
             val modelSpeechConfig = DirectSpeechConfig(
-                voiceName = UNIFIED_GOOGLE_MALE_VOICE,
+                voiceName = voiceName,
                 languageCode = bcp47
             )
 
@@ -1212,7 +1342,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
 
                                     fullCacheStream.write(rawBytes)
 
-                                    if (!startedStreamingTrack && compressedFallbackStream == null) {
+                                    if (!startedStreamingTrack && !startedExternalStream && compressedFallbackStream == null) {
                                         val hasWavHeader = hasRiffWavHeader(rawBytes) && rawBytes.size >= 44
                                         if (hasWavHeader) {
                                             val wavSampleRate = ByteBuffer.wrap(rawBytes, 24, 4)
@@ -1227,25 +1357,20 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                                                     false
                                                 } else {
                                                     releaseMediaPlayer()
-                                                    requestPlaybackAudioFocus()
+                                                    if (onExternalPcm24kChunk == null) {
+                                                        requestPlaybackAudioFocus()
+                                                    }
                                                     isNeuralPlaying = true
                                                     SpeechRecognitionManager.pauseAllActiveRecognizersForTts()
                                                     true
                                                 }
                                             }
                                             if (!canPlay) {
-                                                throw CancellationException("TTS stopped before AudioTrack start")
+                                                throw CancellationException("TTS stopped before playback start")
                                             }
-                                            val track = createStreamingAudioTrack(detectedSampleRate, naturalSpeed)
-                                            if (track != null) {
-                                                if (!isRequestStillValid()) {
-                                                    releaseStreamAudioTrack(track)
-                                                    throw CancellationException("TTS superseded before track play")
-                                                }
-                                                localTrack = track
-                                                activeAudioTrack = track
-                                                track.play()
-                                                startedStreamingTrack = true
+                                            if (onExternalPcm24kChunk != null) {
+                                                startedExternalStream = true
+                                                firstExternalChunkSentAtMs = System.currentTimeMillis()
                                                 firstAudioSignal.complete(true)
                                                 mainHandler.post {
                                                     if (isRequestStillValid()) {
@@ -1253,15 +1378,32 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                                                     }
                                                 }
                                             } else {
-                                                compressedFallbackStream = ByteArrayOutputStream()
+                                                val track = createStreamingAudioTrack(detectedSampleRate, naturalSpeed)
+                                                if (track != null) {
+                                                    if (!isRequestStillValid()) {
+                                                        releaseStreamAudioTrack(track)
+                                                        throw CancellationException("TTS superseded before track play")
+                                                    }
+                                                    localTrack = track
+                                                    activeAudioTrack = track
+                                                    track.play()
+                                                    startedStreamingTrack = true
+                                                    firstAudioSignal.complete(true)
+                                                    mainHandler.post {
+                                                        if (isRequestStillValid()) {
+                                                            activeOnStartCallback?.invoke()
+                                                        }
+                                                    }
+                                                } else {
+                                                    compressedFallbackStream = ByteArrayOutputStream()
+                                                }
                                             }
                                         } else {
                                             compressedFallbackStream = ByteArrayOutputStream()
                                         }
                                     }
 
-                                    if (startedStreamingTrack && localTrack != null) {
-                                        val track = localTrack!!
+                                    if ((startedExternalStream || (startedStreamingTrack && localTrack != null))) {
                                         val startOffset = if (totalPcmBytesWritten == 0L && hasRiffWavHeader(rawBytes) && rawBytes.size >= 44) 44 else 0
                                         val payloadLen = rawBytes.size - startOffset
                                         if (payloadLen > 0) {
@@ -1283,14 +1425,27 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                                             }
 
                                             if (evenLen > 0) {
-                                                var writtenOffset = 0
-                                                while (writtenOffset < evenLen && isActive && isNeuralPlaying && isRequestStillValid()) {
-                                                    val slice = minOf(2048, evenLen - writtenOffset)
-                                                    val written = track.write(alignedBytes, writtenOffset, slice)
-                                                    if (written <= 0) break
-                                                    updatePcmSoundLevel(alignedBytes, writtenOffset, written)
-                                                    totalPcmBytesWritten += written
-                                                    writtenOffset += written
+                                                if (startedExternalStream && onExternalPcm24kChunk != null) {
+                                                    val rawSlice = if (evenLen == alignedBytes.size) {
+                                                        alignedBytes
+                                                    } else {
+                                                        alignedBytes.copyOfRange(0, evenLen)
+                                                    }
+                                                    updatePcmSoundLevel(rawSlice, 0, rawSlice.size)
+                                                    val pcm24k = resamplePcm16MonoTo24k(rawSlice, detectedSampleRate)
+                                                    onExternalPcm24kChunk(pcm24k)
+                                                    totalPcmBytesWritten += evenLen
+                                                } else if (startedStreamingTrack && localTrack != null) {
+                                                    val track = localTrack!!
+                                                    var writtenOffset = 0
+                                                    while (writtenOffset < evenLen && isActive && isNeuralPlaying && isRequestStillValid()) {
+                                                        val slice = minOf(2048, evenLen - writtenOffset)
+                                                        val written = track.write(alignedBytes, writtenOffset, slice)
+                                                        if (written <= 0) break
+                                                        updatePcmSoundLevel(alignedBytes, writtenOffset, written)
+                                                        totalPcmBytesWritten += written
+                                                        writtenOffset += written
+                                                    }
                                                 }
                                             }
                                         }
@@ -1329,7 +1484,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                     stallWatchdogJob.cancel()
                 }
 
-                if (startedStreamingTrack && totalPcmBytesWritten > 0L && localTrack != null && isRequestStillValid()) {
+                if ((startedExternalStream || (startedStreamingTrack && localTrack != null)) && totalPcmBytesWritten > 0L && isRequestStillValid()) {
                     preferredWorkingTtsModel = modelName
                     val allBytes = fullCacheStream.toByteArray()
                     val wavBytes = if (hasRiffWavHeader(allBytes)) {
@@ -1345,17 +1500,36 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                         } catch (_: Exception) {}
                     }
 
-                    // Attente précise de la fin de lecture dans le buffer matériel AudioTrack
-                    val track = localTrack!!
-                    val totalFrames = totalPcmBytesWritten / 2L
-                    val maxWaitMs = ((totalFrames * 1000L) / (detectedSampleRate * naturalSpeed)).toLong() + 1200L
-                    val waitStart = System.currentTimeMillis()
-                    while (isActive && isNeuralPlaying && isRequestStillValid()) {
-                        val playedFrames = try { track.playbackHeadPosition.toLong() } catch (_: Exception) { totalFrames }
-                        if (playedFrames >= totalFrames || (System.currentTimeMillis() - waitStart) > maxWaitMs) {
-                            break
+                    if (startedExternalStream) {
+                        // Attente synchronisée sur la parole réelle de l'avatar Simli WebRTC (sans ouvrir le micro trop tôt)
+                        val expectedDurationMs = (totalPcmBytesWritten * 1000L) / (detectedSampleRate * 2L)
+                        var sawAvatarSpeak = false
+                        val maxWaitMs = expectedDurationMs + 1_600L
+                        while (isActive && isNeuralPlaying && isRequestStillValid()) {
+                            val elapsed = System.currentTimeMillis() - firstExternalChunkSentAtMs
+                            val avatarSpeaking = try { isExternalAvatarSpeaking?.invoke() == true } catch (_: Throwable) { false }
+                            if (avatarSpeaking) sawAvatarSpeak = true
+                            if ((sawAvatarSpeak && !avatarSpeaking && elapsed >= (expectedDurationMs * 0.80).toLong()) ||
+                                (elapsed >= expectedDurationMs + 420L && !avatarSpeaking) ||
+                                elapsed >= maxWaitMs
+                            ) {
+                                break
+                            }
+                            delay(40L)
                         }
-                        delay(35L)
+                    } else {
+                        // Attente précise de la fin de lecture dans le buffer matériel AudioTrack
+                        val track = localTrack!!
+                        val totalFrames = totalPcmBytesWritten / 2L
+                        val maxWaitMs = ((totalFrames * 1000L) / (detectedSampleRate * naturalSpeed)).toLong() + 1200L
+                        val waitStart = System.currentTimeMillis()
+                        while (isActive && isNeuralPlaying && isRequestStillValid()) {
+                            val playedFrames = try { track.playbackHeadPosition.toLong() } catch (_: Exception) { totalFrames }
+                            if (playedFrames >= totalFrames || (System.currentTimeMillis() - waitStart) > maxWaitMs) {
+                                break
+                            }
+                            delay(35L)
+                        }
                     }
 
                     if (isNeuralPlaying && isRequestStillValid()) {
@@ -1386,7 +1560,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 }
 
                 // Repli unary rapide uniquement si le flux a répondu sans audio (sans timeout/stall)
-                if (!startedStreamingTrack && !streamTimedOutOrStalled && isRequestStillValid()) {
+                if (!startedStreamingTrack && !startedExternalStream && !streamTimedOutOrStalled && isRequestStillValid()) {
                     val unaryRes = withTimeoutOrNull(1_800L) {
                         GoogleGeminiDirectClient.generateContent(
                             apiKey = apiKey,
@@ -1409,7 +1583,16 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                         FileOutputStream(cachedFile).use { it.write(playableBytes) }
                         cachedAudioFileNames.add(cachedFile.name)
                         firstAudioSignal.complete(true)
-                        return@withContext playAudioFileWithMediaPlayer(cachedFile, cachedFile, naturalSpeed, spokenText, langCode, naturalSpeed)
+                        return@withContext if (onExternalPcm24kChunk != null) {
+                            streamCachedWavToExternalSink(
+                                cachedFile = cachedFile,
+                                requestGeneration = requestGeneration,
+                                onExternalPcm24kChunk = onExternalPcm24kChunk,
+                                isExternalAvatarSpeaking = isExternalAvatarSpeaking
+                            )
+                        } else {
+                            playAudioFileWithMediaPlayer(cachedFile, cachedFile, naturalSpeed, spokenText, langCode, naturalSpeed)
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -1424,7 +1607,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 withContext(NonCancellable) {
                     releaseStreamAudioTrack(localTrack)
                     if (!abortedByTimeout.get() && requestGeneration == activeSpeechGeneration.get()) {
-                        if (startedStreamingTrack) {
+                        if (startedStreamingTrack || startedExternalStream) {
                             abandonPlaybackAudioFocus()
                             if (isNeuralPlaying || isGlobalTtsSpeaking) {
                                 isNeuralPlaying = false
@@ -1440,7 +1623,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 }
             }
 
-            if (startedStreamingTrack) {
+            if (startedStreamingTrack || startedExternalStream) {
                 firstAudioSignal.complete(true)
                 return@withContext true
             }
@@ -1557,16 +1740,27 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         spokenText: String,
         langCode: String,
         rate: Float,
-        requestGeneration: Long
+        requestGeneration: Long,
+        voiceName: String = UNIFIED_GOOGLE_MALE_VOICE,
+        onExternalPcm24kChunk: ((ByteArray) -> Unit)? = null,
+        isExternalAvatarSpeaking: (() -> Boolean)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val abortedByTimeout = AtomicBoolean(false)
         val firstAudioSignal = CompletableDeferred<Boolean>()
         var neuralJob: Job? = null
         try {
             val naturalSpeed = computeNaturalSpeed(rate)
-            val cachedFile = getCachedVoiceFile(spokenText, langCode, naturalSpeed)
+            val cachedFile = getCachedVoiceFile(spokenText, langCode, naturalSpeed, voiceName)
 
             if (cachedFile.exists() && cachedFile.length() >= 200) {
+                if (onExternalPcm24kChunk != null) {
+                    return@withContext streamCachedWavToExternalSink(
+                        cachedFile = cachedFile,
+                        requestGeneration = requestGeneration,
+                        onExternalPcm24kChunk = onExternalPcm24kChunk,
+                        isExternalAvatarSpeaking = isExternalAvatarSpeaking
+                    )
+                }
                 return@withContext playAudioFileWithMediaPlayer(
                     audioFileToPlay = cachedFile,
                     cachedFile = cachedFile,
@@ -1587,7 +1781,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 return@withContext false
             }
 
-            // Course non-bloquante : si aucun octet audio n'arrive sous FIRST_CHUNK_TIMEOUT_MS (700 ms),
+            // Course non-bloquante : si aucun octet audio n'arrive sous FIRST_CHUNK_TIMEOUT_MS,
             // on détache immédiatement le job sans attendre neuralJob.join()
             // et on bascule instantanément sur le moteur vocal local Android.
             neuralJob = scope.launch(Dispatchers.IO) {
@@ -1599,7 +1793,10 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                         cachedFile = cachedFile,
                         requestGeneration = requestGeneration,
                         abortedByTimeout = abortedByTimeout,
-                        firstAudioSignal = firstAudioSignal
+                        firstAudioSignal = firstAudioSignal,
+                        voiceName = voiceName,
+                        onExternalPcm24kChunk = onExternalPcm24kChunk,
+                        isExternalAvatarSpeaking = isExternalAvatarSpeaking
                     )
                 } catch (ce: CancellationException) {
                     firstAudioSignal.complete(false)

@@ -2702,6 +2702,7 @@ class SamAiViewModel(
         userQuestion: String,
         isMooreVoice: Boolean = false,
         isVoiceCall: Boolean = false,
+        isSaraVideoPersona: Boolean = false,
         videoFrameJpeg: ByteArray? = null,
         onReply: ((String) -> Unit)? = null,
         onError: ((String) -> Unit)? = null
@@ -2799,10 +2800,10 @@ class SamAiViewModel(
 
                 if (isExplicitNameQuestion) {
                     if (requestEpoch != chatSessionEpoch.get()) return@launch
-                    val directAnswer = if (isVoiceCall) {
-                        "Je m'appelle Sam AI."
-                    } else {
-                        "Je m'appelle Sam AI, votre assistant intelligent."
+                    val directAnswer = when {
+                        isVoiceCall && isSaraVideoPersona -> "Je m'appelle Sara, de Sam AI."
+                        isVoiceCall -> "Je m'appelle Sam AI."
+                        else -> "Je m'appelle Sam AI, votre assistant intelligent."
                     }
                     _isSamAiGeminiThinking.value = false
                     val botMsg = SamAiChatMessage(
@@ -2915,7 +2916,14 @@ class SamAiViewModel(
                             append(liveContextSummary)
                             append("\n--------------------------------\n")
                         }
-                        if (isVoiceCall && videoFrameJpeg != null) {
+                        if (isVoiceCall && isSaraVideoPersona) {
+                            append("Mode appel vidéo en direct (tu es Sara, une jeune femme chaleureuse, naturelle et attentive — utilise toujours les accords féminins). ")
+                            append("LANGUE OBLIGATOIRE : réponds EXCLUSIVEMENT en français clair et naturel. ")
+                            if (videoFrameJpeg != null) {
+                                append("Tu vois en direct l'image de la caméra de l'utilisateur : décris ou lis avec précision ce qui est montré (texte français prioritaire avec accents, gestes, objets, salut de la main). ")
+                            }
+                            append("Réponds directement en 1 à 3 phrases naturelles et fluides prêtes à être prononcées à voix haute, sans puces ni markdown, et sans dire 'Bonjour' sauf si l'utilisateur te salue.")
+                        } else if (isVoiceCall && videoFrameJpeg != null) {
                             append("Mode appel vidéo en direct (voix d'un jeune homme chaleureux) : tu vois l'image en temps réel de la caméra de l'utilisateur. ")
                             append("Si l'utilisateur te salue de la main, salue-le chaleureusement ; s'il rit, ris gentiment ; s'il te montre un objet ou te demande comment faire, explique clairement en guidant (« Regarde, tu fais comme ça... »). ")
                             append("Réponds en phrases naturelles, fluides et concises à dire à voix haute, sans puces ni markdown. ")
@@ -2961,7 +2969,7 @@ class SamAiViewModel(
                         systemInstruction = systemPrompt,
                         enableSearch = isWebSearchNeeded || liveSources.isNotEmpty(),
                         temperature = if (isWebSearchNeeded || liveContextSummary.isNotBlank()) 0.4 else 0.25,
-                        maxOutputTokens = if (isVoiceCall) 280 else 2500,
+                        maxOutputTokens = if (isVoiceCall) 220 else 2500,
                         preferredModel = if (isVoiceCall || !isWebSearchNeeded) {
                             com.example.data.repository.AiRepository.LITE_GEMINI_MODEL
                         } else {

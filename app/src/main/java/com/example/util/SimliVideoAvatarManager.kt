@@ -110,11 +110,9 @@ internal fun resample24kTo16kPcm(pcm24k: ByteArray): ByteArray {
  * les décodeurs matériels MediaCodec (Kirin/MediaTek/Mali), tout en conservant le repli matériel
  * pour les flux H.264 si nécessaire.
  */
-private class SoftwareFirstVideoDecoderFactory(
-    eglContext: EglBase.Context
-) : VideoDecoderFactory {
+private class SoftwareFirstVideoDecoderFactory : VideoDecoderFactory {
     private val softwareFactory = SoftwareVideoDecoderFactory()
-    private val hardwareFallbackFactory = DefaultVideoDecoderFactory(eglContext)
+    private val hardwareFallbackFactory = DefaultVideoDecoderFactory(null)
 
     override fun createDecoder(videoCodecInfo: VideoCodecInfo): VideoDecoder? {
         return softwareFactory.createDecoder(videoCodecInfo)
@@ -605,7 +603,7 @@ class SimliVideoAvatarManager(context: Context) {
         if (peerConnectionFactory == null) {
             peerConnectionFactory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(audioDeviceModule)
-                .setVideoDecoderFactory(SoftwareFirstVideoDecoderFactory(eglCtx))
+                .setVideoDecoderFactory(SoftwareFirstVideoDecoderFactory())
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
                 .createPeerConnectionFactory()
         }

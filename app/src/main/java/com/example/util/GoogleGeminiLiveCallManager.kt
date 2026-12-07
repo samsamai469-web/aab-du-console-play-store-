@@ -754,7 +754,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                     val isVoiceFrame = rawRms >= vocalGate
                     if (isVoiceFrame) {
                         lastVoiceOrAiActivityAtMs = now
-                        voiceHoldFrames = if (inVideoCall) 52 else 44 // ~1040 ms en vidéo pour capter le français à bout de bras
+                        voiceHoldFrames = if (inVideoCall) 28 else 26 // ~520-560 ms pour déclencher la réponse rapidement sans couper les mots
                         speechFramesInTurn++
                         if (_callState.value == VoiceCallState.THINKING) {
                             thinkingWatchdogJob?.cancel()

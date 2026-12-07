@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
@@ -9,6 +11,7 @@ import android.graphics.SurfaceTexture
 import android.util.Log
 import android.util.Size
 import android.view.TextureView
+import android.view.WindowManager
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -98,6 +101,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +112,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
@@ -259,12 +264,15 @@ fun SamAiVideoCallFullScreenOverlay(
     // Détection d'inactivité pour que Sam AI fasse une sieste naturelle après un silence prolongé
     var lastActivityMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isRestingNap by remember { mutableStateOf(false) }
+    val currentSoundLevel by rememberUpdatedState(activeSoundLevel)
+    val currentCallState by rememberUpdatedState(callState)
+    val currentUserTranscript by rememberUpdatedState(userTranscript)
+    val currentAiTranscript by rememberUpdatedState(aiTranscript)
 
-    LaunchedEffect(callState, activeSoundLevel, userTranscript, aiTranscript) {
+    LaunchedEffect(callState, userTranscript, aiTranscript) {
         val isActiveInteraction = callState == VoiceCallState.SAM_SPEAKING ||
             callState == VoiceCallState.THINKING ||
             callState == VoiceCallState.CONNECTING ||
-            activeSoundLevel > 0.045f ||
             userTranscript.isNotBlank() ||
             aiTranscript.isNotBlank()
         if (isActiveInteraction) {
@@ -275,14 +283,20 @@ fun SamAiVideoCallFullScreenOverlay(
         }
     }
 
-    LaunchedEffect(lastActivityMs, callState) {
+    LaunchedEffect(Unit) {
         while (true) {
-            delay(1_000L)
+            delay(500L)
+            if (currentSoundLevel > 0.045f) {
+                lastActivityMs = System.currentTimeMillis()
+                if (isRestingNap) {
+                    isRestingNap = false
+                }
+            }
             val elapsed = System.currentTimeMillis() - lastActivityMs
-            val canRest = callState == VoiceCallState.USER_SPEAKING &&
-                activeSoundLevel <= 0.04f &&
-                userTranscript.isBlank() &&
-                aiTranscript.isBlank()
+            val canRest = currentCallState == VoiceCallState.USER_SPEAKING &&
+                currentSoundLevel <= 0.04f &&
+                currentUserTranscript.isBlank() &&
+                currentAiTranscript.isBlank()
             isRestingNap = canRest && elapsed >= INACTIVITY_REST_TIMEOUT_MS
         }
     }
@@ -335,6 +349,7 @@ fun SamAiVideoCallFullScreenOverlay(
             dismissOnClickOutside = false
         )
     ) {
+        KeepScreenOnEffect(disableDim = true)
         Surface(
             modifier = Modifier
                 .fillMaxSize()
@@ -737,47 +752,6 @@ fun SamAiVideoAvatarPane(
     val hasLiveSimliVideo = simliState == SimliAvatarState.LIVE &&
         simliVideoTrack != null &&
         simliEglContext != null
-    val targetLevel = if (isSpeaking || callState == VoiceCallState.USER_SPEAKING) {
-        activeSoundLevel.coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-
-    val smoothedLevel by animateFloatAsState(
-        targetValue = targetLevel,
-        animationSpec = if (targetLevel > 0.02f) {
-            spring(dampingRatio = 0.68f, stiffness = 560f)
-        } else {
-            spring(dampingRatio = 0.90f, stiffness = 120f)
-        },
-        label = "videoAvatarSoundLevel"
-    )
-
-    val infiniteTransition = rememberInfiniteTransition(label = "samAvatarBreath")
-    val breathPhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 6.283185f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (gesture == AvatarGesture.RESTING_NAP) 5400 else 3600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "breathPhase"
-    )
-
-    var speechPhase by remember { mutableFloatStateOf(0f) }
-    val currentSmoothed by rememberUpdatedState(smoothedLevel)
-    val currentSpeaking by rememberUpdatedState(isSpeaking)
-
-    LaunchedEffect(isSpeaking) {
-        var lastFrameNanos = 0L
-        while (currentSpeaking || currentSmoothed > 0.01f) {
-            withFrameNanos { frameNanos ->
-                val dt = if (lastFrameNanos == 0L) 0.016f else ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                lastFrameNanos = frameNanos
-                speechPhase = (speechPhase + dt * (4.8f + currentSmoothed * 6.0f)) % 6283.185f
-            }
-        }
-    }
 
     val borderColor by animateColorAsState(
         targetValue = when {
@@ -792,9 +766,9 @@ fun SamAiVideoAvatarPane(
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = if (hasLiveSimliVideo) Color(0xFF10131A) else Color(0xFF28282E),
+        color = if (hasLiveSimliVideo) Color(0xFF0B0D12) else Color(0xFF28282E),
         border = BorderStroke(1.5.dp, borderColor),
-        shadowElevation = if (hasLiveSimliVideo) 0.dp else 6.dp,
+        shadowElevation = 0.dp,
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
             .clickable(
@@ -804,12 +778,12 @@ fun SamAiVideoAvatarPane(
             )
             .testTag("pane_sam_ai_video_avatar")
     ) {
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
                     if (hasLiveSimliVideo) {
-                        Modifier
+                        Modifier.background(Color(0xFF0B0D12))
                     } else {
                         Modifier.background(
                             Brush.horizontalGradient(
@@ -853,73 +827,13 @@ fun SamAiVideoAvatarPane(
                     }
                 }
             } else {
-                // Scène d'attente dédiée à Sara (aucun portrait du jeune homme ici)
-                val breathScale = 1.0f + sin(breathPhase) * 0.03f + (if (isSpeaking) smoothedLevel * 0.14f else 0f)
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 24.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(92.dp)
-                            .graphicsLayer {
-                                val s = breathScale.coerceIn(0.95f, 1.22f)
-                                scaleX = s
-                                scaleY = s
-                            }
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        if (isSpeaking) Color(0xFFFFCA28).copy(alpha = 0.42f) else Color(0xFF4CAF50).copy(alpha = 0.34f),
-                                        Color(0xFF1B232E)
-                                    )
-                                )
-                            )
-                    ) {
-                        Text(
-                            text = "S",
-                            color = Color.White,
-                            style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = when (simliState) {
-                            SimliAvatarState.CONNECTING -> stringResource(R.string.video_call_simli_connecting)
-                            SimliAvatarState.KEY_MISSING -> "Sara • Avatar vidéo Simli"
-                            else -> "Sara • Mode vocal actif"
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        textAlign = TextAlign.Center
-                    )
-
-                    if (simliState == SimliAvatarState.KEY_MISSING) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.video_call_simli_key_needed),
-                            color = Color(0xFFFFF8E1).copy(alpha = 0.88f),
-                            style = MaterialTheme.typography.bodySmall,
-                            textAlign = TextAlign.Center,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else if (simliState == SimliAvatarState.CONNECTING) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        androidx.compose.material3.CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.2.dp,
-                            color = Color(0xFF81C784)
-                        )
-                    }
-                }
+                // Scène d'attente isolée dans son propre composable pour ne jamais recomposer le conteneur vidéo
+                SaraWaitingAvatarPlaceholder(
+                    simliState = simliState,
+                    isSpeaking = isSpeaking,
+                    isResting = gesture == AvatarGesture.RESTING_NAP,
+                    activeSoundLevel = activeSoundLevel
+                )
             }
 
             // Dégradé subtil en bas pour lisibilité des badges sans altérer le sujet
@@ -1019,28 +933,183 @@ fun SamAiVideoAvatarPane(
                 }
 
                 if (isSpeaking) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(end = 4.dp)
-                    ) {
-                        val levelBoost = (0.35f + smoothedLevel * 0.65f).coerceIn(0.35f, 1f)
-                        val barHeights = listOf(8.dp, 14.dp, 19.dp, 12.dp)
-                        barHeights.forEachIndexed { idx, baseHeight ->
-                            val pulse = 0.65f + 0.35f * abs(sin(speechPhase + idx * 0.9f))
-                            Box(
-                                modifier = Modifier
-                                    .width(3.dp)
-                                    .height(baseHeight * levelBoost * pulse)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFFFFCA28))
-                            )
-                        }
-                    }
+                    SaraSpeakingWaveBars(activeSoundLevel = activeSoundLevel)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SaraWaitingAvatarPlaceholder(
+    simliState: SimliAvatarState,
+    isSpeaking: Boolean,
+    isResting: Boolean,
+    activeSoundLevel: Float
+) {
+    val targetLevel = if (isSpeaking) activeSoundLevel.coerceIn(0f, 1f) else 0f
+    val smoothedLevel by animateFloatAsState(
+        targetValue = targetLevel,
+        animationSpec = if (targetLevel > 0.02f) {
+            spring(dampingRatio = 0.68f, stiffness = 560f)
+        } else {
+            spring(dampingRatio = 0.90f, stiffness = 120f)
+        },
+        label = "saraWaitSoundLevel"
+    )
+    val infiniteTransition = rememberInfiniteTransition(label = "samAvatarBreath")
+    val breathPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.283185f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isResting) 5400 else 3600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "breathPhase"
+    )
+    val breathScale = 1.0f + sin(breathPhase) * 0.03f + (if (isSpeaking) smoothedLevel * 0.14f else 0f)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(92.dp)
+                .graphicsLayer {
+                    val s = breathScale.coerceIn(0.95f, 1.22f)
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            if (isSpeaking) Color(0xFFFFCA28).copy(alpha = 0.42f) else Color(0xFF4CAF50).copy(alpha = 0.34f),
+                            Color(0xFF1B232E)
+                        )
+                    )
+                )
+        ) {
+            Text(
+                text = "S",
+                color = Color.White,
+                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            text = when (simliState) {
+                SimliAvatarState.CONNECTING -> stringResource(R.string.video_call_simli_connecting)
+                SimliAvatarState.KEY_MISSING -> "Sara • Avatar vidéo Simli"
+                else -> "Sara • Mode vocal actif"
+            },
+            color = Color.White,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            textAlign = TextAlign.Center
+        )
+
+        if (simliState == SimliAvatarState.KEY_MISSING) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.video_call_simli_key_needed),
+                color = Color(0xFFFFF8E1).copy(alpha = 0.88f),
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else if (simliState == SimliAvatarState.CONNECTING) {
+            Spacer(modifier = Modifier.height(10.dp))
+            androidx.compose.material3.CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.2.dp,
+                color = Color(0xFF81C784)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SaraSpeakingWaveBars(activeSoundLevel: Float) {
+    val smoothedLevel by animateFloatAsState(
+        targetValue = activeSoundLevel.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 560f),
+        label = "saraWaveLevel"
+    )
+    var speechPhase by remember { mutableFloatStateOf(0f) }
+    val currentSmoothed by rememberUpdatedState(smoothedLevel)
+    LaunchedEffect(Unit) {
+        var lastFrameNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                val dt = if (lastFrameNanos == 0L) 0.016f else ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastFrameNanos = frameNanos
+                speechPhase = (speechPhase + dt * (4.8f + currentSmoothed * 6.0f)) % 6283.185f
+            }
+        }
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(end = 4.dp)
+    ) {
+        val levelBoost = (0.35f + smoothedLevel * 0.65f).coerceIn(0.35f, 1f)
+        val barHeights = listOf(8.dp, 14.dp, 19.dp, 12.dp)
+        barHeights.forEachIndexed { idx, baseHeight ->
+            val pulse = 0.65f + 0.35f * abs(sin(speechPhase + idx * 0.9f))
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(baseHeight * levelBoost * pulse)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFFFFCA28))
+            )
+        }
+    }
+}
+
+@Composable
+internal fun KeepScreenOnEffect(disableDim: Boolean = false) {
+    val view = LocalView.current
+    val context = LocalContext.current
+    DisposableEffect(view, context, disableDim) {
+        val prevKeepScreenOn = view.keepScreenOn
+        view.keepScreenOn = true
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        val activityWindow = context.findActivity()?.window
+        if (disableDim) {
+            try {
+                dialogWindow?.setDimAmount(0f)
+            } catch (_: Throwable) {}
+        }
+        try {
+            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Throwable) {}
+        try {
+            activityWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Throwable) {}
+        onDispose {
+            view.keepScreenOn = prevKeepScreenOn
+            try {
+                dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } catch (_: Throwable) {}
+            try {
+                activityWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } catch (_: Throwable) {}
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 /**
@@ -1493,7 +1562,8 @@ private class SimliTextureVideoView(context: Context) :
 
     init {
         surfaceTextureListener = this
-        isOpaque = true
+        // isOpaque = false + CONFIG_RGBA évite les artefacts de composition et le scintillement HWComposer dans un Dialog arrondi
+        isOpaque = false
     }
 
     fun ensureInitialized(eglContext: EglBase.Context) {
@@ -1504,7 +1574,7 @@ private class SimliTextureVideoView(context: Context) :
             releaseRenderer()
         }
         try {
-            eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+            eglRenderer.init(eglContext, EglBase.CONFIG_RGBA, GlRectDrawer())
             eglRenderer.setMirror(false)
             isEglInitialized = true
             initializedContext = eglContext
