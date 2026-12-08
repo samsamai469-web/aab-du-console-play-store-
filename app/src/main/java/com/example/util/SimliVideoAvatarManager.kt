@@ -111,9 +111,11 @@ internal fun resample24kTo16kPcm(pcm24k: ByteArray): ByteArray {
  * les décodeurs matériels MediaCodec (Kirin/MediaTek/Mali), tout en conservant le repli matériel
  * pour les flux H.264 si nécessaire.
  */
-private class SoftwareFirstVideoDecoderFactory : VideoDecoderFactory {
+private class SoftwareFirstVideoDecoderFactory(
+    eglContext: EglBase.Context?
+) : VideoDecoderFactory {
     private val softwareFactory = SoftwareVideoDecoderFactory()
-    private val hardwareFallbackFactory = DefaultVideoDecoderFactory(null)
+    private val hardwareFallbackFactory = DefaultVideoDecoderFactory(eglContext)
 
     override fun createDecoder(videoCodecInfo: VideoCodecInfo): VideoDecoder? {
         return softwareFactory.createDecoder(videoCodecInfo)
@@ -235,6 +237,9 @@ class SimliVideoAvatarManager(context: Context) {
     private fun ensureSpeakerphoneIfNoHeadset() {
         try {
             val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                am.mode = AudioManager.MODE_NORMAL
+            }
             val hasExternal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
                     dev.type == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET ||
@@ -369,6 +374,7 @@ class SimliVideoAvatarManager(context: Context) {
                 stream?.audioTracks?.firstOrNull()?.let { audio ->
                     audio.setEnabled(true)
                     audio.setVolume(1.0)
+                    ensureSpeakerphoneIfNoHeadset()
                 }
             }
 
@@ -385,6 +391,7 @@ class SimliVideoAvatarManager(context: Context) {
                 } else if (track is AudioTrack) {
                     track.setEnabled(true)
                     track.setVolume(1.0)
+                    ensureSpeakerphoneIfNoHeadset()
                 }
             }
 
@@ -395,6 +402,7 @@ class SimliVideoAvatarManager(context: Context) {
                 } else if (track is AudioTrack) {
                     track.setEnabled(true)
                     track.setVolume(1.0)
+                    ensureSpeakerphoneIfNoHeadset()
                 }
             }
         }
@@ -510,6 +518,10 @@ class SimliVideoAvatarManager(context: Context) {
                         trimmed == "SILENT" -> _isAvatarSpeaking.value = false
                         trimmed == "ACK" -> {}
                         trimmed.startsWith("ENDFRAME") -> {
+                            _isAvatarSpeaking.value = false
+                        }
+                        trimmed == "STOP" || trimmed == "CLOSING" -> {
+                            _isAvatarSpeaking.value = false
                             isReadyForAudio.set(false)
                         }
                         trimmed.startsWith("{") -> {
@@ -596,15 +608,23 @@ class SimliVideoAvatarManager(context: Context) {
         }
         val eglCtx = eglBase!!.eglBaseContext
         if (audioDeviceModule == null) {
-            audioDeviceModule = JavaAudioDeviceModule.builder(appContext)
-                .setUseHardwareAcousticEchoCanceler(true)
-                .setUseHardwareNoiseSuppressor(true)
-                .createAudioDeviceModule()
+            val builder = JavaAudioDeviceModule.builder(appContext)
+                .setUseHardwareAcousticEchoCanceler(false)
+                .setUseHardwareNoiseSuppressor(false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                builder.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+            }
+            audioDeviceModule = builder.createAudioDeviceModule()
         }
         if (peerConnectionFactory == null) {
             peerConnectionFactory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(audioDeviceModule)
-                .setVideoDecoderFactory(SoftwareFirstVideoDecoderFactory())
+                .setVideoDecoderFactory(SoftwareFirstVideoDecoderFactory(eglCtx))
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
                 .createPeerConnectionFactory()
         }
@@ -706,6 +726,7 @@ class SimliVideoAvatarManager(context: Context) {
     }
 
     fun skipPendingAudio() {
+        _isAvatarSpeaking.value = false
         if (!isActive.get()) return
         try {
             webSocket?.send("SKIP")

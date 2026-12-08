@@ -78,9 +78,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         private const val FALLBACK_TTS_MODEL = "gemini-2.5-flash-preview-tts"
         private const val UNIFIED_GOOGLE_MALE_VOICE = "Puck"
         private const val CACHE_PREFIX = "sam_tts_google_v11_"
-        private const val FIRST_CHUNK_TIMEOUT_MS = 10_500L
-        private const val PER_MODEL_FIRST_CHUNK_TIMEOUT_MS = 1_600L
-        private const val INTER_CHUNK_STALL_TIMEOUT_MS = 4_000L
+        private const val FIRST_CHUNK_TIMEOUT_MS = 12_000L
+        private const val PER_MODEL_FIRST_CHUNK_TIMEOUT_MS = 3_200L
+        private const val INTER_CHUNK_STALL_TIMEOUT_MS = 4_500L
         private const val NEURAL_COOLDOWN_MS = 30_000L
         private const val MAX_CONSECUTIVE_NEURAL_FAILURES = 2
 

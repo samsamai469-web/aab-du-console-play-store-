@@ -354,7 +354,12 @@ fun SamAiGeminiAssistantModal(
                     }
                     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                         if (isVoiceCallActive && !isLiveMicMuted && isUsingFallbackRest) {
-                            startFallbackListening.value()
+                            if (isVideoCallMode) {
+                                directVideoCallManager.startCall()
+                                directVideoCallManager.setMuted(isLiveMicMuted)
+                            } else {
+                                startFallbackListening.value()
+                            }
                         }
                     }, 220L)
                 }
@@ -366,6 +371,9 @@ fun SamAiGeminiAssistantModal(
             },
             isExternalAvatarAudioActive = {
                 isVideoCallMode && simliManager.isStreamingAudioReady()
+            },
+            isExternalAvatarSpeaking = {
+                isVideoCallMode && simliManager.isAvatarSpeaking.value
             },
             onInterruptExternalAvatar = {
                 simliManager.skipPendingAudio()
@@ -388,7 +396,7 @@ fun SamAiGeminiAssistantModal(
     val realtimeAiTranscript by realtimeManager.aiTranscript.collectAsState()
 
     val activeLiveSoundLevel = when {
-        isVideoCallMode -> when (liveCallState) {
+        isVideoCallMode && isUsingFallbackRest -> when (liveCallState) {
             VoiceCallState.SAM_SPEAKING -> ttsSoundLevel.coerceAtLeast(directVideoSoundLevel)
             VoiceCallState.USER_SPEAKING -> directVideoSoundLevel
             else -> 0f
@@ -404,32 +412,32 @@ fun SamAiGeminiAssistantModal(
         }
     }
 
-    LaunchedEffect(directVideoCallState, isVideoCallMode, isVoiceCallActive) {
-        if (isVoiceCallActive && isVideoCallMode) {
+    LaunchedEffect(directVideoCallState, isVideoCallMode, isUsingFallbackRest, isVoiceCallActive) {
+        if (isVoiceCallActive && isVideoCallMode && isUsingFallbackRest) {
             liveCallState = directVideoCallState
         }
     }
 
-    LaunchedEffect(directVideoUserTranscript, isVideoCallMode, isVoiceCallActive) {
-        if (isVoiceCallActive && isVideoCallMode) {
+    LaunchedEffect(directVideoUserTranscript, isVideoCallMode, isUsingFallbackRest, isVoiceCallActive) {
+        if (isVoiceCallActive && isVideoCallMode && isUsingFallbackRest) {
             liveUserDraft = directVideoUserTranscript.trim()
         }
     }
 
-    LaunchedEffect(directVideoAiTranscript, isVideoCallMode, isVoiceCallActive) {
-        if (isVoiceCallActive && isVideoCallMode) {
+    LaunchedEffect(directVideoAiTranscript, isVideoCallMode, isUsingFallbackRest, isVoiceCallActive) {
+        if (isVoiceCallActive && isVideoCallMode && isUsingFallbackRest) {
             liveAiDraft = directVideoAiTranscript.trim()
         }
     }
 
-    LaunchedEffect(realtimeCallState, isUsingFallbackRest, isVideoCallMode, isVoiceCallActive) {
-        if (isVoiceCallActive && !isUsingFallbackRest && !isVideoCallMode) {
+    LaunchedEffect(realtimeCallState, isUsingFallbackRest, isVoiceCallActive) {
+        if (isVoiceCallActive && !isUsingFallbackRest) {
             liveCallState = realtimeCallState
         }
     }
 
-    LaunchedEffect(realtimeUserTranscript, isUsingFallbackRest, isVideoCallMode, isVoiceCallActive) {
-        if (isVoiceCallActive && !isUsingFallbackRest && !isVideoCallMode) {
+    LaunchedEffect(realtimeUserTranscript, isUsingFallbackRest, isVoiceCallActive) {
+        if (isVoiceCallActive && !isUsingFallbackRest) {
             val cleanTranscript = realtimeUserTranscript.trim()
             val lower = cleanTranscript.lowercase(Locale.ROOT)
             if (cleanTranscript.isBlank() ||
@@ -443,8 +451,8 @@ fun SamAiGeminiAssistantModal(
         }
     }
 
-    LaunchedEffect(realtimeAiTranscript, isUsingFallbackRest, isVideoCallMode, isVoiceCallActive) {
-        if (isVoiceCallActive && !isUsingFallbackRest && !isVideoCallMode) {
+    LaunchedEffect(realtimeAiTranscript, isUsingFallbackRest, isVoiceCallActive) {
+        if (isVoiceCallActive && !isUsingFallbackRest) {
             liveAiDraft = realtimeAiTranscript.trim()
         }
     }
@@ -457,6 +465,7 @@ fun SamAiGeminiAssistantModal(
 
     val beginLiveVoiceCall = {
         directVideoCallManager.stopCall()
+        realtimeManager.stopCall()
         isListeningVoice = false
         speechManager.reset()
         ttsManager.stop()
@@ -481,10 +490,10 @@ fun SamAiGeminiAssistantModal(
             context,
             Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
-        // L'appel vidéo Sara utilise DirectFrenchVideoCallManager (AudioRecord silencieux avec AEC
-        // -> Gemini multimodal audio+image en streaming -> Gemini TTS Aoede fr-FR -> Simli)
-        // sans aucun bip Google SpeechRecognizer et sans dépendre de Gemini Live.
-        realtimeManager.setVideoCallMode(false)
+        // L'appel vidéo Sara utilise exactement la même technologie temps réel que Vocal Saturne
+        // (GoogleGeminiLiveCallManager en mode vidéo + voix Aoede + images caméra en direct vers Simli)
+        // avec repli silencieux vers DirectFrenchVideoCallManager si la session Live est indisponible.
+        directVideoCallManager.stopCall()
         realtimeManager.stopCall()
         isListeningVoice = false
         speechManager.reset()
@@ -497,11 +506,11 @@ fun SamAiGeminiAssistantModal(
         liveAiDraft = ""
         liveCallStatusNotice = null
         isCallNoticeError = false
-        liveCallState = VoiceCallState.USER_SPEAKING
+        liveCallState = VoiceCallState.CONNECTING
         isVideoCallMode = true
         isVoiceCallMinimized = false
         isVoiceCallActive = true
-        directVideoCallManager.startCall()
+        realtimeManager.startCall(videoMode = true)
     }
 
     val hangUpLiveCall = {
@@ -517,7 +526,6 @@ fun SamAiGeminiAssistantModal(
         liveCallStatusNotice = null
         isCallNoticeError = false
         directVideoCallManager.stopCall()
-        realtimeManager.setVideoCallMode(false)
         realtimeManager.stopCall()
         simliManager.stop()
         speechManager.reset()
@@ -536,7 +544,7 @@ fun SamAiGeminiAssistantModal(
     val toggleLiveMicMute = {
         isLiveMicMuted = !isLiveMicMuted
         when {
-            isVideoCallMode -> directVideoCallManager.setMuted(isLiveMicMuted)
+            isVideoCallMode && isUsingFallbackRest -> directVideoCallManager.setMuted(isLiveMicMuted)
             isUsingFallbackRest -> {
                 if (isLiveMicMuted) {
                     speechManager.reset()
@@ -570,7 +578,7 @@ fun SamAiGeminiAssistantModal(
 
     val handleSaturnOrbTap = {
         when {
-            isVideoCallMode -> when (liveCallState) {
+            isVideoCallMode && isUsingFallbackRest -> when (liveCallState) {
                 VoiceCallState.USER_SPEAKING -> directVideoCallManager.commitUserSpeechNow()
                 VoiceCallState.SAM_SPEAKING, VoiceCallState.THINKING -> directVideoCallManager.interruptAiSpeech()
                 else -> {}
@@ -867,7 +875,9 @@ fun SamAiGeminiAssistantModal(
                         onExpandToFullScreen = {
                             if (isVideoCallMode) {
                                 directVideoCallManager.stopCall()
+                                realtimeManager.stopCall()
                                 isVideoCallMode = false
+                                isUsingFallbackRest = false
                                 latestVideoFrameRef.set(null)
                                 simliManager.stop()
                                 liveCallState = VoiceCallState.CONNECTING
@@ -1121,8 +1131,10 @@ fun SamAiGeminiAssistantModal(
                                     val query = inputText.trim()
                                     inputText = ""
                                     hideKeyboard()
-                                    if (isVoiceCallActive && isVideoCallMode) {
+                                    if (isVoiceCallActive && isVideoCallMode && isUsingFallbackRest) {
                                         directVideoCallManager.sendTypedPromptDuringCall(query)
+                                    } else if (isVoiceCallActive && !isUsingFallbackRest && realtimeManager.sendTypedPrompt(query)) {
+                                        // Envoyé directement dans la session temps réel Saturne / Sara
                                     } else if (isVoiceCallActive) {
                                         liveCallState = VoiceCallState.THINKING
                                         viewModel.askSamAiGemini(
@@ -1228,7 +1240,9 @@ fun SamAiGeminiAssistantModal(
                                     if (isVoiceCallActive) {
                                         if (isVideoCallMode) {
                                             directVideoCallManager.stopCall()
+                                            realtimeManager.stopCall()
                                             isVideoCallMode = false
+                                            isUsingFallbackRest = false
                                             latestVideoFrameRef.set(null)
                                             simliManager.stop()
                                             liveCallState = VoiceCallState.CONNECTING
@@ -1342,15 +1356,20 @@ fun SamAiGeminiAssistantModal(
                     simliVideoTrack = simliVideoTrack,
                     simliEglContext = simliManager.getEglContext(),
                     simliErrorNotice = simliErrorNotice,
-                    onVideoFrameCaptured = { jpegBytes, _ ->
+                    onVideoFrameCaptured = { jpegBytes, motionScore ->
                         latestVideoFrameRef.set(jpegBytes)
-                        directVideoCallManager.updateCameraFrame(jpegBytes)
+                        if (isUsingFallbackRest) {
+                            directVideoCallManager.updateCameraFrame(jpegBytes)
+                        } else {
+                            realtimeManager.sendVideoFrame(jpegBytes, motionScore)
+                        }
                     },
                     onAvatarTap = handleSaturnOrbTap,
                     onToggleMute = toggleLiveMicMute,
                     onInterruptOrSpeak = handleSaturnOrbTap,
                     onSwitchToVoiceSaturn = {
                         directVideoCallManager.stopCall()
+                        realtimeManager.stopCall()
                         isVideoCallMode = false
                         latestVideoFrameRef.set(null)
                         simliManager.stop()

@@ -70,7 +70,7 @@ class DirectFrenchVideoCallManager(
         private const val MIN_TURN_PCM_BYTES = 4_800 // 150 ms
         private const val MAX_TURN_PCM_BYTES = 320_000 // 10 s max
         private const val CAMERA_FRAME_FRESH_MS = 4_500L
-        private const val FIRST_TOKEN_TIMEOUT_MS = 3_400L
+        private const val FIRST_TOKEN_TIMEOUT_MS = 9_000L
         private const val POST_SPEECH_ECHO_GUARD_MS = 280L
 
         @Volatile
@@ -655,7 +655,7 @@ class DirectFrenchVideoCallManager(
 
             val gotFirst = withTimeoutOrNull(FIRST_TOKEN_TIMEOUT_MS) { firstTokenSignal.await() }
             if (gotFirst == true) {
-                withTimeoutOrNull(12_000L) { job.join() }
+                withTimeoutOrNull(14_000L) { job.join() }
                 val text = acc.toString().trim()
                 if (text.isNotBlank()) {
                     preferredWorkingModel = model
@@ -663,6 +663,10 @@ class DirectFrenchVideoCallManager(
                 }
             } else {
                 timedOut.set(true)
+                errRef.compareAndSet(
+                    null,
+                    java.net.SocketTimeoutException("Délai réseau dépassé sur $model (${FIRST_TOKEN_TIMEOUT_MS}ms)")
+                )
                 job.cancel()
             }
 

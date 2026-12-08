@@ -57,6 +57,7 @@ class GoogleGeminiLiveCallManager(
     private val onFallbackRequired: (reason: String) -> Unit = {},
     private val onAiAudioPcm24k: ((ByteArray) -> Unit)? = null,
     private val isExternalAvatarAudioActive: () -> Boolean = { false },
+    private val isExternalAvatarSpeaking: () -> Boolean = { false },
     private val onInterruptExternalAvatar: () -> Unit = {}
 ) {
     companion object {
@@ -100,7 +101,9 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
             "sous-titrage",
             "amara.org",
             "merci d'avoir regardé",
-            "merci d'avoir écouté"
+            "merci d'avoir écouté",
+            "thanks for watching",
+            "thank you for watching"
         )
     }
 
@@ -549,13 +552,26 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         return cleaned.count { it.isLetter() } < 2
     }
 
+    private fun isExternalAvatarEchoGuardActive(now: Long): Boolean {
+        if (!isVideoMode.get() || !isExternalAvatarAudioActive()) return false
+        val speaking = try { isExternalAvatarSpeaking() } catch (_: Throwable) { false }
+        if (!speaking) return false
+        return playbackFinishTimeMs == 0L || now < (playbackFinishTimeMs + 1_200L)
+    }
+
     private fun isAiSpeakingOrEchoGuardActive(now: Long = System.currentTimeMillis()): Boolean {
+        val activePlaybackEnd = if (isVideoMode.get() && isExternalAvatarAudioActive()) {
+            playbackFinishTimeMs + postPlaybackEchoGuardMs + 180L
+        } else {
+            playbackFinishTimeMs + postPlaybackEchoGuardMs
+        }
         return isResponseInProgress.get() ||
             acceptingAiAudio.get() ||
             isPlaybackWorkerWriting.get() ||
             pcmPlaybackQueue.isNotEmpty() ||
             _callState.value == VoiceCallState.SAM_SPEAKING ||
-            (playbackFinishTimeMs > 0L && now < (playbackFinishTimeMs + postPlaybackEchoGuardMs))
+            isExternalAvatarEchoGuardActive(now) ||
+            (playbackFinishTimeMs > 0L && now < activePlaybackEnd)
     }
 
     private fun scheduleReturnToListeningState() {
@@ -567,7 +583,14 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                     isResponseInProgress.get() ||
                         isPlaybackWorkerWriting.get() ||
                         pcmPlaybackQueue.isNotEmpty() ||
-                        (playbackFinishTimeMs > 0L && System.currentTimeMillis() < (playbackFinishTimeMs + postPlaybackEchoGuardMs))
+                        isExternalAvatarEchoGuardActive(System.currentTimeMillis()) ||
+                        (
+                            playbackFinishTimeMs > 0L &&
+                                System.currentTimeMillis() < (
+                                    playbackFinishTimeMs + postPlaybackEchoGuardMs +
+                                        if (isVideoMode.get() && isExternalAvatarAudioActive()) 180L else 0L
+                                    )
+                            )
                     )
             ) {
                 delay(25L)
@@ -575,6 +598,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
             if (isActiveCall.get() && !isResponseInProgress.get() && !isPlaybackWorkerWriting.get() && pcmPlaybackQueue.isEmpty()) {
                 acceptingAiAudio.set(false)
                 playbackFinishTimeMs = 0L
+                _soundLevel.value = 0f
                 _callState.value = VoiceCallState.USER_SPEAKING
             }
         }
@@ -747,9 +771,9 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                         ambientFloor = ((ambientFloor * 0.92) + (rawRms * 0.08)).coerceIn(18.0, 105.0)
                     }
                     val inVideoCall = isVideoMode.get()
-                    val minGate = if (inVideoCall) 28.0 else 36.0
-                    val gateMultiplier = if (inVideoCall) 1.22 else 1.32
-                    val maxGate = if (inVideoCall) 95.0 else 120.0
+                    val minGate = if (inVideoCall) 24.0 else 36.0
+                    val gateMultiplier = if (inVideoCall) 1.20 else 1.32
+                    val maxGate = if (inVideoCall) 88.0 else 120.0
                     val vocalGate = maxOf(minGate, ambientFloor * gateMultiplier).coerceAtMost(maxGate)
                     val isVoiceFrame = rawRms >= vocalGate
                     if (isVoiceFrame) {
@@ -1027,6 +1051,24 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         }
     }
 
+    fun sendTypedPrompt(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isBlank() || !isActiveCall.get() || !isSessionReady.get()) return false
+        val session = liveSession ?: return false
+        interruptAiSpeech()
+        _userTranscript.value = clean
+        _callState.value = VoiceCallState.THINKING
+        startThinkingWatchdog()
+        scope.launch(Dispatchers.IO) {
+            try {
+                session.sendTextTurn(clean)
+            } catch (e: Throwable) {
+                Log.w(TAG, "Envoi message texte Live échoué : ${e.message}")
+            }
+        }
+        return true
+    }
+
     fun setMuted(muted: Boolean) {
         isMuted.set(muted)
         if (muted) {
@@ -1052,16 +1094,16 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         if (!isActiveCall.get() || !isSessionReady.get() || !isVideoMode.get() || jpegBytes.isEmpty()) return
         val session = liveSession ?: return
         val now = System.currentTimeMillis()
-        if ((now - lastVideoFrameSentAtMs) < 700L) return
+        if ((now - lastVideoFrameSentAtMs) < 1_000L) return
         lastVideoFrameSentAtMs = now
 
         val shouldTriggerSilentGesture = !isMuted.get() &&
             !isResponseInProgress.get() &&
             !acceptingAiAudio.get() &&
             _callState.value == VoiceCallState.USER_SPEAKING &&
-            motionScore >= 0.16f &&
-            (now - lastVoiceOrAiActivityAtMs) >= 3_500L &&
-            (now - lastMotionTriggerAtMs) >= 9_000L
+            motionScore >= 0.36f &&
+            (now - lastVoiceOrAiActivityAtMs) >= 5_000L &&
+            (now - lastMotionTriggerAtMs) >= 14_000L
 
         if (shouldTriggerSilentGesture) {
             lastMotionTriggerAtMs = now
@@ -1074,7 +1116,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                     session.sendVideoFrameRealtime(jpegBytes, "image/jpeg")
                     if (shouldTriggerSilentGesture) {
                         session.sendTextTurn(
-                            "[Mouvement détecté à la caméra pendant que l'utilisateur est silencieux. Observe attentivement l'image vidéo : s'il te fait signe de la main ou sourit, réagis naturellement en français ; s'il te montre un texte ou un objet, reconnais d'abord correctement s'il s'agit de français (avec accents é/è/à/ç) ou d'une autre langue et réponds/traduis en français en 1 phrase courte ; sinon reste brève.]"
+                            "[Geste important détecté devant la caméra. Si l'utilisateur te fait clairement signe ou te montre quelque chose, réagis brièvement en français ; sinon reste silencieuse.]"
                         )
                     }
                 }

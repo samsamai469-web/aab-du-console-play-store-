@@ -438,42 +438,16 @@ fun SamAiVideoCallFullScreenOverlay(
                     }
                 }
 
-                // Notification d'état éventuelle (nettoyée pour l'utilisateur)
+                // =============================================================
+                // EMPLACEMENT ÉGAL 50 % / 50 % + NOTICES & SOUS-TITRES FLOTTANTS
+                // (SANS JAMAIS REDIMENSIONNER L'AVATAR OU LA CAMÉRA)
+                // =============================================================
                 val effectiveNotice = when {
                     !statusNotice.isNullOrBlank() -> statusNotice
                     !simliErrorNotice.isNullOrBlank() -> simliErrorNotice
                     else -> null
                 }
                 val effectiveNoticeIsError = if (!statusNotice.isNullOrBlank()) isNoticeError else true
-                AnimatedVisibility(
-                    visible = !effectiveNotice.isNullOrBlank(),
-                    enter = fadeIn(),
-                    exit = fadeOut()
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (effectiveNoticeIsError) Color(0xFFD32F2F).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.10f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (effectiveNoticeIsError) Color(0xFFEF5350).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.16f)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = effectiveNotice.orEmpty(),
-                            color = if (effectiveNoticeIsError) Color(0xFFFFCDD2) else Color.White.copy(alpha = 0.90f),
-                            style = MaterialTheme.typography.bodySmall,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-
-                // =============================================================
-                // EMPLACEMENT ÉGAL 50 % / 50 % + SOUS-TITRES FLOTTANTS (SANS REDIMENSIONNER LA CAMÉRA)
-                // =============================================================
                 val activeCaption = when {
                     aiTranscript.isNotBlank() -> aiTranscript
                     userTranscript.isNotBlank() -> "« $userTranscript »"
@@ -563,6 +537,36 @@ fun SamAiVideoCallFullScreenOverlay(
                                         .fillMaxWidth()
                                 )
                             }
+                        }
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !effectiveNotice.isNullOrBlank(),
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (effectiveNoticeIsError) Color(0xFFB71C1C).copy(alpha = 0.92f) else Color(0xFF171B24).copy(alpha = 0.90f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (effectiveNoticeIsError) Color(0xFFEF5350).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.18f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = effectiveNotice.orEmpty(),
+                                color = if (effectiveNoticeIsError) Color(0xFFFFEBEE) else Color.White.copy(alpha = 0.94f),
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
                         }
                     }
 
@@ -1546,8 +1550,8 @@ private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
 
 /**
  * Vue TextureView + EglRenderer dédiée à l'avatar vidéo Simli.
- * Évite le rendu HWComposer/SurfaceView superposé avec setEnableHardwareScaler(true)
- * qui provoque des points ou bandes colorées mouvantes dans un Dialog Compose arrondi.
+ * Utilise un rendu opaque (EglBase.CONFIG_PLAIN aligné sur EglBase.create())
+ * pour supprimer tout bloc noir ou transparence parasite dans un Dialog Compose arrondi.
  */
 private class SimliTextureVideoView(context: Context) :
     TextureView(context),
@@ -1558,12 +1562,15 @@ private class SimliTextureVideoView(context: Context) :
 
     @Volatile
     private var isEglInitialized = false
+
+    @Volatile
+    private var hasEglSurface = false
     private var initializedContext: EglBase.Context? = null
 
     init {
         surfaceTextureListener = this
-        // isOpaque = false + CONFIG_RGBA évite les artefacts de composition et le scintillement HWComposer dans un Dialog arrondi
-        isOpaque = false
+        // Rendu opaque + CONFIG_PLAIN aligné sur SimliVideoAvatarManager (zéro artefact alpha/bloc noir)
+        isOpaque = true
     }
 
     fun ensureInitialized(eglContext: EglBase.Context) {
@@ -1574,7 +1581,7 @@ private class SimliTextureVideoView(context: Context) :
             releaseRenderer()
         }
         try {
-            eglRenderer.init(eglContext, EglBase.CONFIG_RGBA, GlRectDrawer())
+            eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
             eglRenderer.setMirror(false)
             isEglInitialized = true
             initializedContext = eglContext
@@ -1582,25 +1589,30 @@ private class SimliTextureVideoView(context: Context) :
                 eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
             }
             val currentSurface = surfaceTexture
-            if (isAvailable && currentSurface != null) {
+            if (isAvailable && currentSurface != null && !hasEglSurface) {
                 eglRenderer.createEglSurface(currentSurface)
+                hasEglSurface = true
             }
         } catch (t: Throwable) {
             Log.w(VIDEO_CALL_TAG, "Init SimliTextureVideoView : ${t.message}")
             isEglInitialized = false
+            hasEglSurface = false
             initializedContext = null
         }
     }
 
     override fun onFrame(frame: VideoFrame) {
-        if (isEglInitialized) {
+        if (isEglInitialized && hasEglSurface) {
             eglRenderer.onFrame(frame)
         }
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         if (isEglInitialized) {
-            eglRenderer.createEglSurface(surface)
+            if (!hasEglSurface) {
+                eglRenderer.createEglSurface(surface)
+                hasEglSurface = true
+            }
             if (width > 0 && height > 0) {
                 eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
             }
@@ -1614,6 +1626,7 @@ private class SimliTextureVideoView(context: Context) :
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        hasEglSurface = false
         if (isEglInitialized) {
             val latch = CountDownLatch(1)
             eglRenderer.releaseEglSurface { latch.countDown() }
@@ -1629,6 +1642,7 @@ private class SimliTextureVideoView(context: Context) :
     fun releaseRenderer() {
         if (!isEglInitialized) return
         isEglInitialized = false
+        hasEglSurface = false
         initializedContext = null
         try {
             eglRenderer.clearImage()
