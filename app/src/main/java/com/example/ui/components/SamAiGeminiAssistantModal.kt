@@ -233,6 +233,10 @@ fun SamAiGeminiAssistantModal(
         manager
     }
 
+    LaunchedEffect(Unit) {
+        simliManager.prefetch()
+    }
+
     LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized) {
         if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized) {
             simliManager.start()

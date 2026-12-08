@@ -819,8 +819,7 @@ fun SamAiVideoAvatarPane(
 
     val hasLiveSimliVideo = simliState == SimliAvatarState.LIVE &&
         simliVideoTrack != null &&
-        simliEglContext != null &&
-        hasRenderedTrackFrame
+        simliEglContext != null
     val hasValidSnapshot = lastGoodAvatarBitmap != null && !lastGoodAvatarBitmap!!.isRecycled
     val hasContinuousVisual = shouldKeepVideoVisualDuringTransition(
         simliState = simliState,

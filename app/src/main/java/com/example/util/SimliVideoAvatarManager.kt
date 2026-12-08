@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -236,6 +237,14 @@ class SimliVideoAvatarManager(context: Context) {
         private var peerFactoryInitialized = false
     }
 
+    init {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                ensureWebRtcInitialized()
+            } catch (_: Throwable) {}
+        }
+    }
+
     private val appContext = context.applicationContext
     private val apiKeyManager by lazy { ApiKeyManager(appContext) }
 
@@ -382,6 +391,29 @@ class SimliVideoAvatarManager(context: Context) {
                 am.isSpeakerphoneOn = true
             }
         } catch (_: Throwable) {}
+    }
+
+    private var prefetchedToken: String? = null
+    private var prefetchedIceServers: List<PeerConnection.IceServer>? = null
+    private var prefetchJob: Job? = null
+
+    fun prefetch(faceId: String = ApiKeyManager.SIMLI_SARA_FACE_ID) {
+        if ((prefetchedToken != null && prefetchedIceServers != null) || prefetchJob != null) return
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            try {
+                ensureWebRtcInitialized()
+                val apiKey = apiKeyManager.getActiveSimliApiKey()
+                if (apiKey.isNotBlank()) {
+                    val iceDef = async { requestIceServers(apiKey) }
+                    val tokenDef = async { requestSessionToken(apiKey, faceId) }
+                    prefetchedIceServers = iceDef.await()
+                    prefetchedToken = tokenDef.await()
+                    Log.d(TAG, "Jeton et serveurs ICE Simli préchargés avec succès en arrière-plan !")
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Préchargement Simli échoué : ${t.message}")
+            }
+        }
     }
 
     fun start(faceId: String = ApiKeyManager.SIMLI_SARA_FACE_ID) {
@@ -535,16 +567,31 @@ class SimliVideoAvatarManager(context: Context) {
         ensureWebRtcInitialized()
         if (!isActive.get()) return@withContext
 
-        val iceServers = requestIceServers(apiKey)
+        // Utilisation des serveurs ICE et du jeton préchargés pour un démarrage instantané en 0.75s
+        val cachedIce = prefetchedIceServers
+        prefetchedIceServers = null
+        val iceServersDeferred = if (cachedIce != null) {
+            CompletableDeferred(cachedIce)
+        } else {
+            async { requestIceServers(apiKey) }
+        }
+
+        val cachedToken = prefetchedToken
+        prefetchedToken = null
+        val tokenDeferred = if (cachedToken != null) {
+            CompletableDeferred(cachedToken)
+        } else {
+            async { requestSessionToken(apiKey, faceId) }
+        }
+
+        val iceServers = iceServersDeferred.await()
         if (!isActive.get()) return@withContext
 
         var lastError: Throwable? = null
-        // 1er essai : exclure H.264/HEVC de l'offre SDP pour forcer VP8/VP9 logiciel I420 (aucun artefact couleur vert/rose)
-        // Repli uniquement si le serveur rejette explicitement l'offre VP8-only.
         for (softwareCodecsOnly in listOf(true, false)) {
             if (!isActive.get()) return@withContext
             try {
-                val sessionToken = requestSessionToken(apiKey, faceId)
+                val sessionToken = tokenDeferred.await()
                 if (!isActive.get()) return@withContext
                 connectWithPeerOffer(
                     sessionToken = sessionToken,
@@ -627,9 +674,9 @@ class SimliVideoAvatarManager(context: Context) {
 
             override fun onIceCandidate(candidate: IceCandidate?) {
                 val sdp = candidate?.sdp ?: return
-                if (sdp.contains("typ relay", ignoreCase = true) && !iceCompleteDeferred.isCompleted) {
+                if ((sdp.contains("typ srflx", ignoreCase = true) || sdp.contains("typ relay", ignoreCase = true)) && !iceCompleteDeferred.isCompleted) {
                     scope.launch {
-                        delay(450L)
+                        delay(15L)
                         if (!iceCompleteDeferred.isCompleted) {
                             iceCompleteDeferred.complete(true)
                         }
@@ -743,8 +790,8 @@ class SimliVideoAvatarManager(context: Context) {
         )
         setLocalDeferred.await()
 
-        // Attendre la collecte ICE (STUN/TURN) jusqu'à 4.2s pour fonctionner aussi sur 4G/VPN sans trickle
-        withTimeoutOrNull(4_200L) {
+        // Attendre la collecte ICE (STUN/TURN) jusqu'à 400ms pour un démarrage en moins de 0.75s
+        withTimeoutOrNull(400L) {
             iceCompleteDeferred.await()
         }
         val finalOffer = pc.localDescription ?: rawOffer
