@@ -83,7 +83,7 @@ class GoogleGeminiLiveCallManager(
         ): Boolean {
             if (!isVideoMode || !isExternalAvatarActive || !isExternalAvatarSpeaking) return false
             if (playbackFinishTimeMs > 0L) {
-                return nowMs < (playbackFinishTimeMs + 900L)
+                return nowMs < (playbackFinishTimeMs + 1_350L)
             }
             // Sécurité absolue : ne jamais bloquer le micro indéfiniment si Simli manque SILENT/ENDFRAME
             return lastAiServerActivityMs > 0L && (nowMs - lastAiServerActivityMs) < 2_500L

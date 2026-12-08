@@ -3,6 +3,9 @@ package com.example
 import com.example.data.remote.DirectContentInput
 import com.example.data.remote.DirectPartInput
 import com.example.data.remote.GoogleGeminiDirectClient
+import com.example.ui.components.hasNonBlackSampledPixels
+import com.example.ui.components.shouldAttachSimliVideoTrack
+import com.example.ui.components.shouldKeepVideoVisualDuringTransition
 import com.example.util.GoogleGeminiLiveCallManager
 import com.example.util.SimliAvatarState
 import com.example.util.computeSimliReconnectDelayMs
@@ -63,7 +66,7 @@ class LiveAndSimliCallFixTest {
                 isVideoMode = true,
                 isExternalAvatarActive = true,
                 isExternalAvatarSpeaking = true,
-                nowMs = 5_800L,
+                nowMs = 6_200L,
                 playbackFinishTimeMs = 5_000L,
                 lastAiServerActivityMs = 4_500L
             )
@@ -74,7 +77,18 @@ class LiveAndSimliCallFixTest {
                 isVideoMode = true,
                 isExternalAvatarActive = true,
                 isExternalAvatarSpeaking = true,
-                nowMs = 5_900L,
+                nowMs = 6_350L,
+                playbackFinishTimeMs = 5_000L,
+                lastAiServerActivityMs = 4_500L
+            )
+        )
+
+        assertFalse(
+            GoogleGeminiLiveCallManager.shouldGuardExternalAvatarEcho(
+                isVideoMode = true,
+                isExternalAvatarActive = true,
+                isExternalAvatarSpeaking = false,
+                nowMs = 5_200L,
                 playbackFinishTimeMs = 5_000L,
                 lastAiServerActivityMs = 4_500L
             )
@@ -155,19 +169,23 @@ class LiveAndSimliCallFixTest {
 
     @Test
     fun simliStreamStallWatchdog_detectsFrozenStreamWithoutFalsePositives() {
+        // Ne se déclenche jamais pendant le silence ou quand l'utilisateur parle (> 25s)
         assertFalse(
             shouldTriggerStreamStallReconnect(
                 isActive = true,
                 state = SimliAvatarState.LIVE,
+                isAiSpeaking = false,
                 lastFrameAtMs = 10_000L,
                 readySinceMs = 8_000L,
-                nowMs = 13_000L
+                nowMs = 35_000L
             )
         )
-        assertTrue(
+        // Ne se déclenche pas à 5.6s ni à 14.999s même pendant la parole IA
+        assertFalse(
             shouldTriggerStreamStallReconnect(
                 isActive = true,
                 state = SimliAvatarState.LIVE,
+                isAiSpeaking = true,
                 lastFrameAtMs = 10_000L,
                 readySinceMs = 8_000L,
                 nowMs = 15_600L
@@ -176,25 +194,77 @@ class LiveAndSimliCallFixTest {
         assertFalse(
             shouldTriggerStreamStallReconnect(
                 isActive = true,
-                state = SimliAvatarState.CONNECTING,
+                state = SimliAvatarState.LIVE,
+                isAiSpeaking = true,
                 lastFrameAtMs = 10_000L,
                 readySinceMs = 8_000L,
-                nowMs = 20_000L
+                nowMs = 24_999L
+            )
+        )
+        // Se déclenche uniquement à >= 15s sans image pendant la parole active de l'IA
+        assertTrue(
+            shouldTriggerStreamStallReconnect(
+                isActive = true,
+                state = SimliAvatarState.LIVE,
+                isAiSpeaking = true,
+                lastFrameAtMs = 10_000L,
+                readySinceMs = 8_000L,
+                nowMs = 25_000L
+            )
+        )
+        assertFalse(
+            shouldTriggerStreamStallReconnect(
+                isActive = true,
+                state = SimliAvatarState.CONNECTING,
+                isAiSpeaking = true,
+                lastFrameAtMs = 10_000L,
+                readySinceMs = 8_000L,
+                nowMs = 40_000L
             )
         )
         assertFalse(
             shouldTriggerStreamStallReconnect(
                 isActive = false,
                 state = SimliAvatarState.LIVE,
+                isAiSpeaking = true,
                 lastFrameAtMs = 10_000L,
                 readySinceMs = 8_000L,
-                nowMs = 20_000L
+                nowMs = 40_000L
             )
         )
         assertEquals(450L, computeSimliReconnectDelayMs(1))
         assertEquals(900L, computeSimliReconnectDelayMs(2))
         assertEquals(1_800L, computeSimliReconnectDelayMs(3))
         assertEquals(3_000L, computeSimliReconnectDelayMs(5))
+    }
+
+    @Test
+    fun simliAvatarContinuity_keepsTrackAttachedDuringReconnectAndRejectsBlackSnapshots() {
+        assertTrue(shouldAttachSimliVideoTrack(SimliAvatarState.LIVE, hasTrack = true, hasEglContext = true))
+        assertTrue(shouldAttachSimliVideoTrack(SimliAvatarState.CONNECTING, hasTrack = true, hasEglContext = true))
+        assertTrue(shouldAttachSimliVideoTrack(SimliAvatarState.ERROR, hasTrack = true, hasEglContext = true))
+        assertFalse(shouldAttachSimliVideoTrack(SimliAvatarState.KEY_MISSING, hasTrack = true, hasEglContext = true))
+        assertFalse(shouldAttachSimliVideoTrack(SimliAvatarState.IDLE, hasTrack = true, hasEglContext = true))
+        assertFalse(shouldAttachSimliVideoTrack(SimliAvatarState.CONNECTING, hasTrack = false, hasEglContext = true))
+
+        // Aucun retour au logo S pendant CONNECTING ou ERROR tant qu'un snapshot valide existe
+        assertTrue(shouldKeepVideoVisualDuringTransition(SimliAvatarState.LIVE, hasLiveVideo = true, hasValidSnapshot = false))
+        assertTrue(shouldKeepVideoVisualDuringTransition(SimliAvatarState.CONNECTING, hasLiveVideo = false, hasValidSnapshot = true))
+        assertTrue(shouldKeepVideoVisualDuringTransition(SimliAvatarState.ERROR, hasLiveVideo = false, hasValidSnapshot = true))
+        assertFalse(shouldKeepVideoVisualDuringTransition(SimliAvatarState.CONNECTING, hasLiveVideo = false, hasValidSnapshot = false))
+        assertFalse(shouldKeepVideoVisualDuringTransition(SimliAvatarState.KEY_MISSING, hasLiveVideo = false, hasValidSnapshot = true))
+        assertFalse(shouldKeepVideoVisualDuringTransition(SimliAvatarState.IDLE, hasLiveVideo = false, hasValidSnapshot = true))
+
+        // Rejet des captures noires / transparentes / bruit sombre
+        val allBlack = IntArray(64) { 0xFF000000.toInt() }
+        val allTransparent = IntArray(64) { 0x00000000 }
+        val darkNoise = IntArray(64) { 0xFF0A0A0A.toInt() }
+        val realFrame = IntArray(64) { idx -> if (idx % 2 == 0) 0xFF2B2F36.toInt() else 0xFFD9B496.toInt() }
+        assertFalse(hasNonBlackSampledPixels(IntArray(0)))
+        assertFalse(hasNonBlackSampledPixels(allBlack))
+        assertFalse(hasNonBlackSampledPixels(allTransparent))
+        assertFalse(hasNonBlackSampledPixels(darkNoise))
+        assertTrue(hasNonBlackSampledPixels(realFrame))
     }
 
     @Test

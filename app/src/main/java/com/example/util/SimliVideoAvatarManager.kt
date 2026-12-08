@@ -186,16 +186,17 @@ private class SoftwareFirstVideoDecoderFactory(
 internal fun shouldTriggerStreamStallReconnect(
     isActive: Boolean,
     state: SimliAvatarState,
+    isAiSpeaking: Boolean,
     lastFrameAtMs: Long,
     readySinceMs: Long,
     nowMs: Long,
-    stallTimeoutMs: Long = 5_500L
+    stallTimeoutMs: Long = 15_000L
 ): Boolean {
-    if (!isActive || state != SimliAvatarState.LIVE) return false
+    if (!isActive || state != SimliAvatarState.LIVE || !isAiSpeaking) return false
     if (lastFrameAtMs > 0L) {
         return (nowMs - lastFrameAtMs) >= stallTimeoutMs
     }
-    return readySinceMs > 0L && (nowMs - readySinceMs) >= 10_000L
+    return readySinceMs > 0L && (nowMs - readySinceMs) >= stallTimeoutMs
 }
 
 internal fun computeSimliReconnectDelayMs(attempt: Int): Long = when {
@@ -435,8 +436,10 @@ class SimliVideoAvatarManager(context: Context) {
                 if (liveSinceAtMs > 0L && (now - liveSinceAtMs) >= 15_000L) {
                     reconnectAttempts = 0
                 }
+                val isSpeakingNow = _isAvatarSpeaking.value ||
+                    (expectedSimliPlaybackEndAtMs > 0L && now <= expectedSimliPlaybackEndAtMs + 1_200L)
                 if (isStreamingAudioReady() &&
-                    !_isAvatarSpeaking.value &&
+                    !isSpeakingNow &&
                     lastAudioSentToSimliAtMs > 0L &&
                     (now - lastAudioSentToSimliAtMs) >= 25_000L
                 ) {
@@ -445,16 +448,18 @@ class SimliVideoAvatarManager(context: Context) {
                         lastAudioSentToSimliAtMs = now
                     } catch (_: Throwable) {}
                 }
+                val speakingReferenceAtMs = maxOf(lastVideoFrameAtMs, avatarSpeakStartedAtMs)
                 if (shouldTriggerStreamStallReconnect(
                         isActive = isActive.get(),
                         state = _state.value,
-                        lastFrameAtMs = lastVideoFrameAtMs,
+                        isAiSpeaking = isSpeakingNow,
+                        lastFrameAtMs = speakingReferenceAtMs,
                         readySinceMs = liveSinceAtMs,
                         nowMs = now
                     )
                 ) {
-                    Log.w(TAG, "Flux vidéo Simli figé (>5.5s sans image) -> reconnexion automatique")
-                    scheduleAutoReconnect("Flux vidéo figé")
+                    Log.w(TAG, "Flux vidéo Simli figé (>15s pendant parole IA) -> reconnexion automatique")
+                    scheduleAutoReconnect("Flux vidéo figé pendant parole")
                     break
                 }
             }
@@ -468,21 +473,27 @@ class SimliVideoAvatarManager(context: Context) {
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             var retryNeeded = false
+            var retryDelayOverrideMs = 0L
             try {
                 if (!isActive.get()) return@launch
                 if (!ApiKeyManager.hasActiveInternetConnection()) {
                     _errorNotice.value = "Connexion Internet instable • Voix active"
                     _state.value = SimliAvatarState.ERROR
                     cleanupConnectionOnly()
+                    retryNeeded = isActive.get()
+                    retryDelayOverrideMs = 4_000L
                     return@launch
                 }
 
                 reconnectAttempts++
                 if (reconnectAttempts > 6) {
-                    Log.w(TAG, "Limite de reconnexion Simli atteinte ($reason)")
-                    _errorNotice.value = "Flux vidéo Simli interrompu par le réseau • Voix active"
+                    Log.w(TAG, "Tentatives rapides Simli épuisées ($reason) -> reprise douce en arrière-plan")
+                    _errorNotice.value = "Flux vidéo Simli ralenti par le réseau • Reprise automatique..."
                     _state.value = SimliAvatarState.ERROR
                     cleanupConnectionOnly()
+                    reconnectAttempts = 3
+                    retryNeeded = isActive.get()
+                    retryDelayOverrideMs = 7_500L
                     return@launch
                 }
 
@@ -510,7 +521,12 @@ class SimliVideoAvatarManager(context: Context) {
                 isReconnecting.set(false)
             }
             if (retryNeeded && isActive.get()) {
-                scheduleAutoReconnect("Nouvelle tentative après échec réseau")
+                if (retryDelayOverrideMs > 0L) {
+                    delay(retryDelayOverrideMs)
+                }
+                if (isActive.get()) {
+                    scheduleAutoReconnect("Nouvelle tentative après échec réseau")
+                }
             }
         }
     }
@@ -1005,6 +1021,9 @@ class SimliVideoAvatarManager(context: Context) {
         val pcm16k = resample24kTo16kPcm(pcm24kBytes)
         if (pcm16k.isEmpty()) return
         val now = System.currentTimeMillis()
+        if (avatarSpeakStartedAtMs == 0L) {
+            avatarSpeakStartedAtMs = now
+        }
         val chunkDurationMs = (pcm16k.size * 1000L) / (16_000L * 2L)
         expectedSimliPlaybackEndAtMs = maxOf(now, expectedSimliPlaybackEndAtMs) + chunkDurationMs
         try {

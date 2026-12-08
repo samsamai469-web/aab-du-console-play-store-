@@ -132,7 +132,6 @@ import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import java.io.ByteArrayOutputStream
 import java.util.Locale
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -156,6 +155,48 @@ enum class AvatarGesture(val badgeLabel: String) {
     AGREEING_NOD("Approuve"),
     THINKING_REFLECTIVE("Réfléchit..."),
     RESTING_NAP("Petite sieste • Touchez pour réveiller")
+}
+
+internal fun hasNonBlackSampledPixels(argbPixels: IntArray): Boolean {
+    if (argbPixels.isEmpty()) return false
+    var nonBlackCount = 0
+    var maxLuma = 0
+    for (px in argbPixels) {
+        val alpha = (px ushr 24) and 0xFF
+        if (alpha < 16) continue
+        val r = (px ushr 16) and 0xFF
+        val g = (px ushr 8) and 0xFF
+        val b = px and 0xFF
+        val luma = (299 * r + 587 * g + 114 * b) / 1000
+        if (luma > maxLuma) maxLuma = luma
+        if (maxOf(r, g, b) > 18 || luma > 14) {
+            nonBlackCount++
+        }
+    }
+    val minRequiredPixels = maxOf(1, minOf(4, argbPixels.size / 12))
+    return nonBlackCount >= minRequiredPixels && maxLuma >= 24
+}
+
+internal fun shouldAttachSimliVideoTrack(
+    simliState: SimliAvatarState,
+    hasTrack: Boolean,
+    hasEglContext: Boolean
+): Boolean {
+    if (!hasTrack || !hasEglContext) return false
+    return simliState == SimliAvatarState.LIVE ||
+        simliState == SimliAvatarState.CONNECTING ||
+        simliState == SimliAvatarState.ERROR
+}
+
+internal fun shouldKeepVideoVisualDuringTransition(
+    simliState: SimliAvatarState,
+    hasLiveVideo: Boolean,
+    hasValidSnapshot: Boolean
+): Boolean {
+    if (simliState == SimliAvatarState.KEY_MISSING || simliState == SimliAvatarState.IDLE) {
+        return false
+    }
+    return hasLiveVideo || hasValidSnapshot
 }
 
 internal fun inferAvatarGesture(
@@ -760,12 +801,15 @@ fun SamAiVideoAvatarPane(
 ) {
     val context = LocalContext.current
     val isSpeaking = callState == VoiceCallState.SAM_SPEAKING
-    val canAttachSimliTrack = simliVideoTrack != null &&
-        simliEglContext != null &&
-        (simliState == SimliAvatarState.LIVE || simliState == SimliAvatarState.CONNECTING)
+    val canAttachSimliTrack = shouldAttachSimliVideoTrack(
+        simliState = simliState,
+        hasTrack = simliVideoTrack != null,
+        hasEglContext = simliEglContext != null
+    )
 
     var hasRenderedTrackFrame by remember(simliEglContext, simliVideoTrack) { mutableStateOf(false) }
     var lastGoodAvatarBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var activeRendererView by remember { mutableStateOf<SimliTextureVideoView?>(null) }
 
     LaunchedEffect(simliState) {
         if (simliState == SimliAvatarState.KEY_MISSING || simliState == SimliAvatarState.IDLE) {
@@ -777,7 +821,26 @@ fun SamAiVideoAvatarPane(
         simliVideoTrack != null &&
         simliEglContext != null &&
         hasRenderedTrackFrame
-    val hasContinuousVisual = hasLiveSimliVideo || (lastGoodAvatarBitmap != null && !lastGoodAvatarBitmap!!.isRecycled)
+    val hasValidSnapshot = lastGoodAvatarBitmap != null && !lastGoodAvatarBitmap!!.isRecycled
+    val hasContinuousVisual = shouldKeepVideoVisualDuringTransition(
+        simliState = simliState,
+        hasLiveVideo = hasLiveSimliVideo,
+        hasValidSnapshot = hasValidSnapshot
+    )
+
+    // Rafraîchit périodiquement la capture valide pendant que la vidéo est active,
+    // afin d'avoir toujours un visage net prêt avant toute micro-reconnexion.
+    LaunchedEffect(hasLiveSimliVideo, activeRendererView) {
+        if (!hasLiveSimliVideo) return@LaunchedEffect
+        val view = activeRendererView ?: return@LaunchedEffect
+        delay(180L)
+        while (true) {
+            view.captureSnapshotSafe()?.let { snap ->
+                lastGoodAvatarBitmap = snap
+            }
+            delay(2_500L)
+        }
+    }
 
     val borderColor by animateColorAsState(
         targetValue = when {
@@ -822,6 +885,7 @@ fun SamAiVideoAvatarPane(
                     DisposableEffect(rendererView, simliEglContext, simliVideoTrack) {
                         val track = simliVideoTrack!!
                         val egl = simliEglContext!!
+                        activeRendererView = rendererView
                         rendererView.ensureInitialized(egl)
                         try {
                             track.addSink(rendererView)
@@ -829,6 +893,9 @@ fun SamAiVideoAvatarPane(
                             Log.w(VIDEO_CALL_TAG, "addSink Simli : ${t.message}")
                         }
                         onDispose {
+                            if (activeRendererView === rendererView) {
+                                activeRendererView = null
+                            }
                             rendererView.captureSnapshotSafe()?.let { snap ->
                                 lastGoodAvatarBitmap = snap
                             }
@@ -844,7 +911,11 @@ fun SamAiVideoAvatarPane(
             // 2. Continuité visuelle sans coupure : garde la dernière image valide pendant une micro-reconnexion
             val snapshotBitmap = lastGoodAvatarBitmap
             if (!hasLiveSimliVideo) {
-                if (snapshotBitmap != null && !snapshotBitmap.isRecycled && simliState != SimliAvatarState.KEY_MISSING) {
+                if (snapshotBitmap != null &&
+                    !snapshotBitmap.isRecycled &&
+                    simliState != SimliAvatarState.KEY_MISSING &&
+                    simliState != SimliAvatarState.IDLE
+                ) {
                     Image(
                         bitmap = snapshotBitmap.asImageBitmap(),
                         contentDescription = stringResource(R.string.video_call_simli_live),
@@ -1601,7 +1672,12 @@ private class SimliTextureVideoView(
     VideoSink,
     TextureView.SurfaceTextureListener {
 
-    private val eglRenderer = EglRenderer("SimliAvatar")
+    companion object {
+        private val releaseExecutor = Executors.newSingleThreadExecutor()
+    }
+
+    @Volatile
+    private var eglRenderer = EglRenderer("SimliAvatar")
 
     @Volatile
     private var isEglInitialized = false
@@ -1611,6 +1687,7 @@ private class SimliTextureVideoView(
     private var initializedContext: EglBase.Context? = null
     private val hasDrawnFirstFrame = AtomicBoolean(false)
     private val incomingFrameCount = AtomicLong(0L)
+    private val framesSinceSurfaceUpdate = AtomicLong(0L)
 
     @Volatile
     private var lastSurfaceUpdatedAtMs = 0L
@@ -1642,10 +1719,11 @@ private class SimliTextureVideoView(
             releaseRenderer()
         }
         try {
-            eglRenderer.init(eglContext, EglBase.CONFIG_RGBA, GlRectDrawer())
-            eglRenderer.setMirror(false)
-            eglRenderer.disableFpsReduction()
-            eglRenderer.setErrorCallback {
+            val renderer = eglRenderer
+            renderer.init(eglContext, EglBase.CONFIG_RGBA, GlRectDrawer())
+            renderer.setMirror(false)
+            renderer.disableFpsReduction()
+            renderer.setErrorCallback {
                 Log.w(VIDEO_CALL_TAG, "Erreur OpenGL SimliTextureVideoView -> réinitialisation surface")
                 post {
                     if (isEglInitialized) {
@@ -1656,7 +1734,7 @@ private class SimliTextureVideoView(
             isEglInitialized = true
             initializedContext = eglContext
             if (width > 0 && height > 0) {
-                eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
+                renderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
             }
             val currentSurface = surfaceTexture
             if (isAvailable && currentSurface != null && !hasEglSurface) {
@@ -1673,11 +1751,13 @@ private class SimliTextureVideoView(
     private fun createSurfaceSafely(surface: SurfaceTexture, w: Int, h: Int) {
         if (!isEglInitialized || hasEglSurface) return
         try {
-            eglRenderer.createEglSurface(surface)
+            val renderer = eglRenderer
+            renderer.createEglSurface(surface)
             hasEglSurface = true
             surfaceAttachedAtMs = System.currentTimeMillis()
+            framesSinceSurfaceUpdate.set(0L)
             if (w > 0 && h > 0) {
-                eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
+                renderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
             }
         } catch (t: Throwable) {
             Log.w(VIDEO_CALL_TAG, "createEglSurface Simli : ${t.message}")
@@ -1689,27 +1769,55 @@ private class SimliTextureVideoView(
         val currentSurface = surfaceTexture
         if (!isEglInitialized || !isAvailable || currentSurface == null) return
         val now = System.currentTimeMillis()
-        if ((now - lastRebindAttemptAtMs) < 1_500L) return
+        if ((now - lastRebindAttemptAtMs) < 3_500L) return
         lastRebindAttemptAtMs = now
+        hasEglSurface = false
         try {
-            hasEglSurface = false
-            val latch = CountDownLatch(1)
-            eglRenderer.releaseEglSurface { latch.countDown() }
-            latch.await(150L, TimeUnit.MILLISECONDS)
-        } catch (_: Throwable) {}
-        createSurfaceSafely(currentSurface, width, height)
-        invalidate()
+            eglRenderer.releaseEglSurface {
+                post {
+                    val latestSurface = surfaceTexture
+                    if (isEglInitialized && isAvailable && isAttachedToWindow && latestSurface != null) {
+                        createSurfaceSafely(latestSurface, width, height)
+                        invalidate()
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(VIDEO_CALL_TAG, "rebindEglSurface Simli : ${t.message}")
+        }
     }
 
     fun captureSnapshotSafe(): Bitmap? {
         if (!isAvailable || !hasDrawnFirstFrame.get() || width <= 16 || height <= 16) return null
         return try {
-            val targetW = width.coerceAtMost(720)
-            val targetH = ((height.toFloat() / width.toFloat()) * targetW).toInt().coerceIn(16, 720)
-            getBitmap(targetW, targetH)
+            val targetW = width.coerceAtMost(540)
+            val targetH = ((height.toFloat() / width.toFloat()) * targetW).toInt().coerceIn(16, 540)
+            val bmp = getBitmap(targetW, targetH) ?: return null
+            if (!isBitmapVisuallyNonBlack(bmp)) {
+                bmp.recycle()
+                return null
+            }
+            bmp
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun isBitmapVisuallyNonBlack(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return false
+        val grid = 8
+        val sampled = IntArray(grid * grid)
+        var idx = 0
+        for (gy in 0 until grid) {
+            val y = ((gy + 0.5f) * h / grid).toInt().coerceIn(0, h - 1)
+            for (gx in 0 until grid) {
+                val x = ((gx + 0.5f) * w / grid).toInt().coerceIn(0, w - 1)
+                sampled[idx++] = bmp.getPixel(x, y)
+            }
+        }
+        return hasNonBlackSampledPixels(sampled)
     }
 
     override fun onAttachedToWindow() {
@@ -1729,6 +1837,7 @@ private class SimliTextureVideoView(
 
     override fun onFrame(frame: VideoFrame) {
         if (!isEglInitialized) return
+        val renderer = eglRenderer
         if (!hasEglSurface && isAvailable) {
             surfaceTexture?.let { surface ->
                 post { createSurfaceSafely(surface, width, height) }
@@ -1736,10 +1845,15 @@ private class SimliTextureVideoView(
         }
         if (hasEglSurface) {
             incomingFrameCount.incrementAndGet()
-            eglRenderer.onFrame(frame)
+            val missedUpdates = framesSinceSurfaceUpdate.incrementAndGet()
+            renderer.onFrame(frame)
             val referenceMs = if (lastSurfaceUpdatedAtMs > 0L) lastSurfaceUpdatedAtMs else surfaceAttachedAtMs
             val now = System.currentTimeMillis()
-            if (referenceMs > 0L && (now - referenceMs) > 2_400L && (now - lastRebindAttemptAtMs) > 2_400L) {
+            if (missedUpdates >= 15L &&
+                referenceMs > 0L &&
+                (now - referenceMs) > 3_500L &&
+                (now - lastRebindAttemptAtMs) > 3_500L
+            ) {
                 post {
                     if (isEglInitialized && isAvailable && isAttachedToWindow) {
                         rebindEglSurface()
@@ -1763,18 +1877,24 @@ private class SimliTextureVideoView(
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         hasEglSurface = false
-        if (isEglInitialized) {
-            val latch = CountDownLatch(1)
-            eglRenderer.releaseEglSurface { latch.countDown() }
-            try {
-                latch.await(250L, TimeUnit.MILLISECONDS)
-            } catch (_: InterruptedException) {}
+        if (!isEglInitialized) {
+            return true
         }
-        return true
+        return try {
+            eglRenderer.releaseEglSurface {
+                try {
+                    surface.release()
+                } catch (_: Throwable) {}
+            }
+            false
+        } catch (_: Throwable) {
+            true
+        }
     }
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
         lastSurfaceUpdatedAtMs = System.currentTimeMillis()
+        framesSinceSurfaceUpdate.set(0L)
         if (hasDrawnFirstFrame.compareAndSet(false, true)) {
             onFirstFrameDrawn?.invoke()
         }
@@ -1785,16 +1905,25 @@ private class SimliTextureVideoView(
         isEglInitialized = false
         hasEglSurface = false
         initializedContext = null
+        val rendererToRelease = eglRenderer
+        eglRenderer = EglRenderer("SimliAvatar")
         try {
-            eglRenderer.clearImage()
-        } catch (_: Throwable) {}
-        val latch = CountDownLatch(1)
-        try {
-            eglRenderer.releaseEglSurface { latch.countDown() }
-            latch.await(250L, TimeUnit.MILLISECONDS)
+            rendererToRelease.clearImage()
         } catch (_: Throwable) {}
         try {
-            eglRenderer.release()
-        } catch (_: Throwable) {}
+            rendererToRelease.releaseEglSurface {
+                releaseExecutor.execute {
+                    try {
+                        rendererToRelease.release()
+                    } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {
+            releaseExecutor.execute {
+                try {
+                    rendererToRelease.release()
+                } catch (_: Throwable) {}
+            }
+        }
     }
 }
