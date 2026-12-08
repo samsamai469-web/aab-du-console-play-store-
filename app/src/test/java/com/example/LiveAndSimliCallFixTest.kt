@@ -4,8 +4,12 @@ import com.example.data.remote.DirectContentInput
 import com.example.data.remote.DirectPartInput
 import com.example.data.remote.GoogleGeminiDirectClient
 import com.example.util.GoogleGeminiLiveCallManager
+import com.example.util.SimliAvatarState
+import com.example.util.computeSimliReconnectDelayMs
 import com.example.util.selectPreferredVideoCodecNames
 import com.example.util.selectPreferredVideoCodecs
+import com.example.util.shouldSendSimliSkip
+import com.example.util.shouldTriggerStreamStallReconnect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -147,5 +151,114 @@ class LiveAndSimliCallFixTest {
             minimizeThinking = true
         )
         assertTrue(req3.contains("\"thinkingConfig\":{\"thinkingLevel\":\"MINIMAL\"}"))
+    }
+
+    @Test
+    fun simliStreamStallWatchdog_detectsFrozenStreamWithoutFalsePositives() {
+        assertFalse(
+            shouldTriggerStreamStallReconnect(
+                isActive = true,
+                state = SimliAvatarState.LIVE,
+                lastFrameAtMs = 10_000L,
+                readySinceMs = 8_000L,
+                nowMs = 13_000L
+            )
+        )
+        assertTrue(
+            shouldTriggerStreamStallReconnect(
+                isActive = true,
+                state = SimliAvatarState.LIVE,
+                lastFrameAtMs = 10_000L,
+                readySinceMs = 8_000L,
+                nowMs = 15_600L
+            )
+        )
+        assertFalse(
+            shouldTriggerStreamStallReconnect(
+                isActive = true,
+                state = SimliAvatarState.CONNECTING,
+                lastFrameAtMs = 10_000L,
+                readySinceMs = 8_000L,
+                nowMs = 20_000L
+            )
+        )
+        assertFalse(
+            shouldTriggerStreamStallReconnect(
+                isActive = false,
+                state = SimliAvatarState.LIVE,
+                lastFrameAtMs = 10_000L,
+                readySinceMs = 8_000L,
+                nowMs = 20_000L
+            )
+        )
+        assertEquals(450L, computeSimliReconnectDelayMs(1))
+        assertEquals(900L, computeSimliReconnectDelayMs(2))
+        assertEquals(1_800L, computeSimliReconnectDelayMs(3))
+        assertEquals(3_000L, computeSimliReconnectDelayMs(5))
+    }
+
+    @Test
+    fun simliSkipAndLiveInterrupt_onlyInterruptWhenAvatarActuallySpeaking() {
+        assertFalse(
+            shouldSendSimliSkip(
+                isActive = true,
+                isAvatarSpeaking = false,
+                expectedPlaybackEndAtMs = 0L,
+                lastSkipSentAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+        assertTrue(
+            shouldSendSimliSkip(
+                isActive = true,
+                isAvatarSpeaking = true,
+                expectedPlaybackEndAtMs = 0L,
+                lastSkipSentAtMs = 0L,
+                nowMs = 10_000L
+            )
+        )
+        assertFalse(
+            shouldSendSimliSkip(
+                isActive = true,
+                isAvatarSpeaking = true,
+                expectedPlaybackEndAtMs = 0L,
+                lastSkipSentAtMs = 9_800L,
+                nowMs = 10_000L
+            )
+        )
+
+        assertFalse(
+            GoogleGeminiLiveCallManager.shouldInterruptExternalAvatarOnServerInterrupt(
+                isVideoMode = true,
+                isResponseInProgress = false,
+                acceptingAiAudio = false,
+                isPlaybackWorkerWriting = false,
+                hasQueuedPlayback = false,
+                isSamSpeakingState = false,
+                isExternalAvatarSpeaking = false
+            )
+        )
+        assertTrue(
+            GoogleGeminiLiveCallManager.shouldInterruptExternalAvatarOnServerInterrupt(
+                isVideoMode = true,
+                isResponseInProgress = false,
+                acceptingAiAudio = false,
+                isPlaybackWorkerWriting = false,
+                hasQueuedPlayback = false,
+                isSamSpeakingState = false,
+                isExternalAvatarSpeaking = true
+            )
+        )
+        assertFalse(
+            GoogleGeminiLiveCallManager.shouldInterruptExternalAvatarOnServerInterrupt(
+                isVideoMode = false,
+                isResponseInProgress = true,
+                acceptingAiAudio = true,
+                isPlaybackWorkerWriting = true,
+                hasQueuedPlayback = true,
+                isSamSpeakingState = true,
+                isExternalAvatarSpeaking = true
+            )
+        )
     }
 }

@@ -11,6 +11,7 @@ import android.graphics.SurfaceTexture
 import android.util.Log
 import android.util.Size
 import android.view.TextureView
+import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -37,6 +38,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -99,8 +101,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -131,6 +135,8 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -754,16 +760,31 @@ fun SamAiVideoAvatarPane(
 ) {
     val context = LocalContext.current
     val isSpeaking = callState == VoiceCallState.SAM_SPEAKING
+    val canAttachSimliTrack = simliVideoTrack != null &&
+        simliEglContext != null &&
+        (simliState == SimliAvatarState.LIVE || simliState == SimliAvatarState.CONNECTING)
+
+    var hasRenderedTrackFrame by remember(simliEglContext, simliVideoTrack) { mutableStateOf(false) }
+    var lastGoodAvatarBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(simliState) {
+        if (simliState == SimliAvatarState.KEY_MISSING || simliState == SimliAvatarState.IDLE) {
+            lastGoodAvatarBitmap = null
+        }
+    }
+
     val hasLiveSimliVideo = simliState == SimliAvatarState.LIVE &&
         simliVideoTrack != null &&
-        simliEglContext != null
+        simliEglContext != null &&
+        hasRenderedTrackFrame
+    val hasContinuousVisual = hasLiveSimliVideo || (lastGoodAvatarBitmap != null && !lastGoodAvatarBitmap!!.isRecycled)
 
     val borderColor by animateColorAsState(
         targetValue = when {
             gesture == AvatarGesture.RESTING_NAP -> Color(0xFF7986CB).copy(alpha = 0.55f)
             isSpeaking -> Color(0xFFFFCA28).copy(alpha = 0.85f)
             callState == VoiceCallState.THINKING -> Color(0xFF42A5F5).copy(alpha = 0.75f)
-            hasLiveSimliVideo -> Color(0xFF4CAF50).copy(alpha = 0.60f)
+            hasContinuousVisual -> Color(0xFF4CAF50).copy(alpha = 0.60f)
             else -> Color.White.copy(alpha = 0.16f)
         },
         label = "avatarCardBorder"
@@ -771,7 +792,7 @@ fun SamAiVideoAvatarPane(
 
     Surface(
         shape = RoundedCornerShape(22.dp),
-        color = if (hasLiveSimliVideo) Color(0xFF0B0D12) else Color(0xFF28282E),
+        color = if (hasContinuousVisual) Color(0xFF0B0D12) else Color(0xFF28282E),
         border = BorderStroke(1.5.dp, borderColor),
         shadowElevation = 0.dp,
         modifier = modifier
@@ -783,28 +804,15 @@ fun SamAiVideoAvatarPane(
             )
             .testTag("pane_sam_ai_video_avatar")
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (hasLiveSimliVideo) {
-                        Modifier.background(Color(0xFF0B0D12))
-                    } else {
-                        Modifier.background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color(0xFF272D25),
-                                    Color(0xFF333238),
-                                    Color(0xFF383021)
-                                )
-                            )
-                        )
-                    }
-                )
-        ) {
-            if (hasLiveSimliVideo) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 1. Conteneur vidéo isolé pour préserver le SurfaceTexture des recompositions des badges/ondes
+            if (canAttachSimliTrack) {
                 key(simliEglContext, simliVideoTrack) {
-                    val rendererView = remember(context) { SimliTextureVideoView(context) }
+                    val rendererView = remember(context) {
+                        SimliTextureVideoView(context) {
+                            hasRenderedTrackFrame = true
+                        }
+                    }
 
                     AndroidView(
                         factory = { rendererView },
@@ -812,8 +820,8 @@ fun SamAiVideoAvatarPane(
                     )
 
                     DisposableEffect(rendererView, simliEglContext, simliVideoTrack) {
-                        val track = simliVideoTrack
-                        val egl = simliEglContext
+                        val track = simliVideoTrack!!
+                        val egl = simliEglContext!!
                         rendererView.ensureInitialized(egl)
                         try {
                             track.addSink(rendererView)
@@ -821,6 +829,9 @@ fun SamAiVideoAvatarPane(
                             Log.w(VIDEO_CALL_TAG, "addSink Simli : ${t.message}")
                         }
                         onDispose {
+                            rendererView.captureSnapshotSafe()?.let { snap ->
+                                lastGoodAvatarBitmap = snap
+                            }
                             try {
                                 track.removeSink(rendererView)
                             } catch (_: Throwable) {}
@@ -828,14 +839,40 @@ fun SamAiVideoAvatarPane(
                         }
                     }
                 }
-            } else {
-                // Scène d'attente isolée dans son propre composable pour ne jamais recomposer le conteneur vidéo
-                SaraWaitingAvatarPlaceholder(
-                    simliState = simliState,
-                    isSpeaking = isSpeaking,
-                    isResting = gesture == AvatarGesture.RESTING_NAP,
-                    activeSoundLevel = activeSoundLevel
-                )
+            }
+
+            // 2. Continuité visuelle sans coupure : garde la dernière image valide pendant une micro-reconnexion
+            val snapshotBitmap = lastGoodAvatarBitmap
+            if (!hasLiveSimliVideo) {
+                if (snapshotBitmap != null && !snapshotBitmap.isRecycled && simliState != SimliAvatarState.KEY_MISSING) {
+                    Image(
+                        bitmap = snapshotBitmap.asImageBitmap(),
+                        contentDescription = stringResource(R.string.video_call_simli_live),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color(0xFF272D25),
+                                        Color(0xFF333238),
+                                        Color(0xFF383021)
+                                    )
+                                )
+                            )
+                    ) {
+                        SaraWaitingAvatarPlaceholder(
+                            simliState = simliState,
+                            isSpeaking = isSpeaking,
+                            isResting = gesture == AvatarGesture.RESTING_NAP,
+                            activeSoundLevel = activeSoundLevel
+                        )
+                    }
+                }
             }
 
             // Dégradé subtil en bas pour lisibilité des badges sans altérer le sujet
@@ -872,14 +909,20 @@ fun SamAiVideoAvatarPane(
                                 .clip(CircleShape)
                                 .background(Color(0xFF4CAF50))
                         )
+                    } else if (simliState == SimliAvatarState.CONNECTING && hasContinuousVisual) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFFCA28))
+                        )
                     }
                     Text(
-                        text = if (hasLiveSimliVideo) {
-                            stringResource(R.string.video_call_simli_live)
-                        } else if (simliState == SimliAvatarState.CONNECTING) {
-                            stringResource(R.string.video_call_simli_connecting)
-                        } else {
-                            "Sara • Simli"
+                        text = when {
+                            hasLiveSimliVideo -> stringResource(R.string.video_call_simli_live)
+                            simliState == SimliAvatarState.CONNECTING && hasContinuousVisual -> "Sara • Reconnexion..."
+                            simliState == SimliAvatarState.CONNECTING -> stringResource(R.string.video_call_simli_connecting)
+                            else -> "Sara • Simli"
                         },
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
@@ -1548,11 +1591,13 @@ private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
 
 /**
  * Vue TextureView + EglRenderer dédiée à l'avatar vidéo Simli.
- * Utilise un rendu opaque (EglBase.CONFIG_PLAIN aligné sur EglBase.create())
- * pour supprimer tout bloc noir ou transparence parasite dans un Dialog Compose arrondi.
+ * Utilise CONFIG_RGBA aligné sur SurfaceTexture (RGBA_8888) et vérifie en continu
+ * le rendu effectif des images avec réattachement automatique de surface si besoin.
  */
-private class SimliTextureVideoView(context: Context) :
-    TextureView(context),
+private class SimliTextureVideoView(
+    context: Context,
+    private val onFirstFrameDrawn: (() -> Unit)? = null
+) : TextureView(context),
     VideoSink,
     TextureView.SurfaceTextureListener {
 
@@ -1564,23 +1609,50 @@ private class SimliTextureVideoView(context: Context) :
     @Volatile
     private var hasEglSurface = false
     private var initializedContext: EglBase.Context? = null
+    private val hasDrawnFirstFrame = AtomicBoolean(false)
+    private val incomingFrameCount = AtomicLong(0L)
+
+    @Volatile
+    private var lastSurfaceUpdatedAtMs = 0L
+
+    @Volatile
+    private var surfaceAttachedAtMs = 0L
+
+    @Volatile
+    private var lastRebindAttemptAtMs = 0L
 
     init {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
         surfaceTextureListener = this
-        // Rendu opaque + CONFIG_PLAIN aligné sur SimliVideoAvatarManager (zéro artefact alpha/bloc noir)
         isOpaque = true
     }
 
     fun ensureInitialized(eglContext: EglBase.Context) {
         if (isEglInitialized && initializedContext === eglContext) {
+            val currentSurface = surfaceTexture
+            if (isAvailable && currentSurface != null && !hasEglSurface) {
+                createSurfaceSafely(currentSurface, width, height)
+            }
             return
         }
         if (isEglInitialized) {
             releaseRenderer()
         }
         try {
-            eglRenderer.init(eglContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+            eglRenderer.init(eglContext, EglBase.CONFIG_RGBA, GlRectDrawer())
             eglRenderer.setMirror(false)
+            eglRenderer.disableFpsReduction()
+            eglRenderer.setErrorCallback {
+                Log.w(VIDEO_CALL_TAG, "Erreur OpenGL SimliTextureVideoView -> réinitialisation surface")
+                post {
+                    if (isEglInitialized) {
+                        rebindEglSurface()
+                    }
+                }
+            }
             isEglInitialized = true
             initializedContext = eglContext
             if (width > 0 && height > 0) {
@@ -1588,8 +1660,7 @@ private class SimliTextureVideoView(context: Context) :
             }
             val currentSurface = surfaceTexture
             if (isAvailable && currentSurface != null && !hasEglSurface) {
-                eglRenderer.createEglSurface(currentSurface)
-                hasEglSurface = true
+                createSurfaceSafely(currentSurface, width, height)
             }
         } catch (t: Throwable) {
             Log.w(VIDEO_CALL_TAG, "Init SimliTextureVideoView : ${t.message}")
@@ -1599,21 +1670,88 @@ private class SimliTextureVideoView(context: Context) :
         }
     }
 
+    private fun createSurfaceSafely(surface: SurfaceTexture, w: Int, h: Int) {
+        if (!isEglInitialized || hasEglSurface) return
+        try {
+            eglRenderer.createEglSurface(surface)
+            hasEglSurface = true
+            surfaceAttachedAtMs = System.currentTimeMillis()
+            if (w > 0 && h > 0) {
+                eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
+            }
+        } catch (t: Throwable) {
+            Log.w(VIDEO_CALL_TAG, "createEglSurface Simli : ${t.message}")
+            hasEglSurface = false
+        }
+    }
+
+    private fun rebindEglSurface() {
+        val currentSurface = surfaceTexture
+        if (!isEglInitialized || !isAvailable || currentSurface == null) return
+        val now = System.currentTimeMillis()
+        if ((now - lastRebindAttemptAtMs) < 1_500L) return
+        lastRebindAttemptAtMs = now
+        try {
+            hasEglSurface = false
+            val latch = CountDownLatch(1)
+            eglRenderer.releaseEglSurface { latch.countDown() }
+            latch.await(150L, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {}
+        createSurfaceSafely(currentSurface, width, height)
+        invalidate()
+    }
+
+    fun captureSnapshotSafe(): Bitmap? {
+        if (!isAvailable || !hasDrawnFirstFrame.get() || width <= 16 || height <= 16) return null
+        return try {
+            val targetW = width.coerceAtMost(720)
+            val targetH = ((height.toFloat() / width.toFloat()) * targetW).toInt().coerceIn(16, 720)
+            getBitmap(targetW, targetH)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val currentSurface = surfaceTexture
+        if (isEglInitialized && isAvailable && currentSurface != null && !hasEglSurface) {
+            createSurfaceSafely(currentSurface, width, height)
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (isEglInitialized && w > 0 && h > 0) {
+            eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
+        }
+    }
+
     override fun onFrame(frame: VideoFrame) {
-        if (isEglInitialized && hasEglSurface) {
+        if (!isEglInitialized) return
+        if (!hasEglSurface && isAvailable) {
+            surfaceTexture?.let { surface ->
+                post { createSurfaceSafely(surface, width, height) }
+            }
+        }
+        if (hasEglSurface) {
+            incomingFrameCount.incrementAndGet()
             eglRenderer.onFrame(frame)
+            val referenceMs = if (lastSurfaceUpdatedAtMs > 0L) lastSurfaceUpdatedAtMs else surfaceAttachedAtMs
+            val now = System.currentTimeMillis()
+            if (referenceMs > 0L && (now - referenceMs) > 2_400L && (now - lastRebindAttemptAtMs) > 2_400L) {
+                post {
+                    if (isEglInitialized && isAvailable && isAttachedToWindow) {
+                        rebindEglSurface()
+                    }
+                }
+            }
         }
     }
 
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         if (isEglInitialized) {
-            if (!hasEglSurface) {
-                eglRenderer.createEglSurface(surface)
-                hasEglSurface = true
-            }
-            if (width > 0 && height > 0) {
-                eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
-            }
+            createSurfaceSafely(surface, width, height)
         }
     }
 
@@ -1635,7 +1773,12 @@ private class SimliTextureVideoView(context: Context) :
         return true
     }
 
-    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+        lastSurfaceUpdatedAtMs = System.currentTimeMillis()
+        if (hasDrawnFirstFrame.compareAndSet(false, true)) {
+            onFirstFrameDrawn?.invoke()
+        }
+    }
 
     fun releaseRenderer() {
         if (!isEglInitialized) return

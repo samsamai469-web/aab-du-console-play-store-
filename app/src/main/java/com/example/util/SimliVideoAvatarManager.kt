@@ -183,6 +183,40 @@ private class SoftwareFirstVideoDecoderFactory(
     }
 }
 
+internal fun shouldTriggerStreamStallReconnect(
+    isActive: Boolean,
+    state: SimliAvatarState,
+    lastFrameAtMs: Long,
+    readySinceMs: Long,
+    nowMs: Long,
+    stallTimeoutMs: Long = 5_500L
+): Boolean {
+    if (!isActive || state != SimliAvatarState.LIVE) return false
+    if (lastFrameAtMs > 0L) {
+        return (nowMs - lastFrameAtMs) >= stallTimeoutMs
+    }
+    return readySinceMs > 0L && (nowMs - readySinceMs) >= 10_000L
+}
+
+internal fun computeSimliReconnectDelayMs(attempt: Int): Long = when {
+    attempt <= 1 -> 450L
+    attempt == 2 -> 900L
+    attempt == 3 -> 1_800L
+    else -> 3_000L
+}
+
+internal fun shouldSendSimliSkip(
+    isActive: Boolean,
+    isAvatarSpeaking: Boolean,
+    expectedPlaybackEndAtMs: Long,
+    lastSkipSentAtMs: Long,
+    nowMs: Long
+): Boolean {
+    if (!isActive) return false
+    if (lastSkipSentAtMs > 0L && (nowMs - lastSkipSentAtMs) < 450L) return false
+    return isAvatarSpeaking || (expectedPlaybackEndAtMs > 0L && nowMs < expectedPlaybackEndAtMs + 800L)
+}
+
 /**
  * Client WebRTC + WebSocket temps réel pour Simli (/compose/token + /compose/ice + /compose/webrtc/p2p).
  * Reçoit les chunks PCM 24 kHz de Gemini Live, les convertit en PCM 16 kHz mono et diffuse
@@ -222,6 +256,7 @@ class SimliVideoAvatarManager(context: Context) {
 
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
+    private var reconnectJob: Job? = null
 
     private var eglBase: EglBase? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
@@ -233,9 +268,30 @@ class SimliVideoAvatarManager(context: Context) {
     private val isReadyForAudio = AtomicBoolean(false)
     private val isIceConnected = AtomicBoolean(false)
     private val hasFirstVideoFrame = AtomicBoolean(false)
+    private val isReconnecting = AtomicBoolean(false)
     private var mediaWatchdogJob: Job? = null
+    private var streamHealthWatchdogJob: Job? = null
+    private var iceDisconnectGraceJob: Job? = null
     private var speakStateWatchdogJob: Job? = null
     private var probedVideoTrack: VideoTrack? = null
+
+    @Volatile
+    private var activeFaceId: String = ApiKeyManager.SIMLI_SARA_FACE_ID
+
+    @Volatile
+    private var reconnectAttempts: Int = 0
+
+    @Volatile
+    private var liveSinceAtMs: Long = 0L
+
+    @Volatile
+    private var lastVideoFrameAtMs: Long = 0L
+
+    @Volatile
+    private var lastAudioSentToSimliAtMs: Long = 0L
+
+    @Volatile
+    private var lastSkipSentAtMs: Long = 0L
 
     @Volatile
     private var avatarSpeakStartedAtMs: Long = 0L
@@ -244,6 +300,7 @@ class SimliVideoAvatarManager(context: Context) {
     private var expectedSimliPlaybackEndAtMs: Long = 0L
 
     private val frameProbeSink = VideoSink { _: VideoFrame? ->
+        lastVideoFrameAtMs = System.currentTimeMillis()
         if (hasFirstVideoFrame.compareAndSet(false, true)) {
             Log.d(TAG, "Première image vidéo Simli reçue !")
             updateLiveReadiness()
@@ -272,11 +329,21 @@ class SimliVideoAvatarManager(context: Context) {
             webSocket != null
 
     private fun updateLiveReadiness() {
-        if (isActive.get() && isReadyForAudio.get() && isIceConnected.get() && hasFirstVideoFrame.get()) {
+        if (isActive.get() &&
+            isReadyForAudio.get() &&
+            isIceConnected.get() &&
+            hasFirstVideoFrame.get() &&
+            webSocket != null
+        ) {
             mediaWatchdogJob?.cancel()
+            iceDisconnectGraceJob?.cancel()
+            if (liveSinceAtMs == 0L) {
+                liveSinceAtMs = System.currentTimeMillis()
+            }
             ensureSpeakerphoneIfNoHeadset()
             _errorNotice.value = null
             _state.value = SimliAvatarState.LIVE
+            startStreamHealthWatchdog()
         }
     }
 
@@ -318,6 +385,7 @@ class SimliVideoAvatarManager(context: Context) {
 
     fun start(faceId: String = ApiKeyManager.SIMLI_SARA_FACE_ID) {
         if (isActive.getAndSet(true)) return
+        activeFaceId = faceId
 
         val apiKey = apiKeyManager.getActiveSimliApiKey()
         if (apiKey.isBlank()) {
@@ -335,6 +403,12 @@ class SimliVideoAvatarManager(context: Context) {
         isReadyForAudio.set(false)
         isIceConnected.set(false)
         hasFirstVideoFrame.set(false)
+        isReconnecting.set(false)
+        reconnectAttempts = 0
+        liveSinceAtMs = 0L
+        lastVideoFrameAtMs = 0L
+        lastAudioSentToSimliAtMs = 0L
+        lastSkipSentAtMs = 0L
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         connectJob = scope.launch {
@@ -345,15 +419,98 @@ class SimliVideoAvatarManager(context: Context) {
             } catch (t: Throwable) {
                 Log.w(TAG, "Connexion Simli échouée : ${t.message}", t)
                 if (isActive.get()) {
-                    _errorNotice.value = UserErrorSanitizer.sanitizeAndRecord(
-                        source = "Avatar vidéo Simli",
-                        throwable = t,
-                        rawMessage = t.message,
-                        fallback = "Avatar vidéo temps réel momentanément indisponible."
+                    scheduleAutoReconnect("Connexion initiale Simli échouée : ${t.message}")
+                }
+            }
+        }
+    }
+
+    private fun startStreamHealthWatchdog() {
+        streamHealthWatchdogJob?.cancel()
+        streamHealthWatchdogJob = scope.launch {
+            while (isActive.get() && _state.value == SimliAvatarState.LIVE) {
+                delay(750L)
+                if (!isActive.get()) break
+                val now = System.currentTimeMillis()
+                if (liveSinceAtMs > 0L && (now - liveSinceAtMs) >= 15_000L) {
+                    reconnectAttempts = 0
+                }
+                if (isStreamingAudioReady() &&
+                    !_isAvatarSpeaking.value &&
+                    lastAudioSentToSimliAtMs > 0L &&
+                    (now - lastAudioSentToSimliAtMs) >= 25_000L
+                ) {
+                    try {
+                        webSocket?.send(ByteString.of(*ByteArray(3200)))
+                        lastAudioSentToSimliAtMs = now
+                    } catch (_: Throwable) {}
+                }
+                if (shouldTriggerStreamStallReconnect(
+                        isActive = isActive.get(),
+                        state = _state.value,
+                        lastFrameAtMs = lastVideoFrameAtMs,
+                        readySinceMs = liveSinceAtMs,
+                        nowMs = now
                     )
+                ) {
+                    Log.w(TAG, "Flux vidéo Simli figé (>5.5s sans image) -> reconnexion automatique")
+                    scheduleAutoReconnect("Flux vidéo figé")
+                    break
+                }
+            }
+        }
+    }
+
+    private fun scheduleAutoReconnect(reason: String) {
+        if (!isActive.get()) return
+        if (!isReconnecting.compareAndSet(false, true)) return
+
+        reconnectJob?.cancel()
+        reconnectJob = scope.launch {
+            var retryNeeded = false
+            try {
+                if (!isActive.get()) return@launch
+                if (!ApiKeyManager.hasActiveInternetConnection()) {
+                    _errorNotice.value = "Connexion Internet instable • Voix active"
                     _state.value = SimliAvatarState.ERROR
                     cleanupConnectionOnly()
+                    return@launch
                 }
+
+                reconnectAttempts++
+                if (reconnectAttempts > 6) {
+                    Log.w(TAG, "Limite de reconnexion Simli atteinte ($reason)")
+                    _errorNotice.value = "Flux vidéo Simli interrompu par le réseau • Voix active"
+                    _state.value = SimliAvatarState.ERROR
+                    cleanupConnectionOnly()
+                    return@launch
+                }
+
+                Log.w(TAG, "Reconnexion transparente Simli ($reconnectAttempts/6) : $reason")
+                _errorNotice.value = null
+                _state.value = SimliAvatarState.CONNECTING
+                cleanupConnectionOnly()
+
+                delay(computeSimliReconnectDelayMs(reconnectAttempts))
+                if (!isActive.get()) return@launch
+
+                val apiKey = apiKeyManager.getActiveSimliApiKey()
+                if (apiKey.isBlank()) {
+                    _state.value = SimliAvatarState.KEY_MISSING
+                    return@launch
+                }
+
+                connectInternal(apiKey, activeFaceId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Tentative reconnexion Simli échouée : ${t.message}")
+                retryNeeded = isActive.get()
+            } finally {
+                isReconnecting.set(false)
+            }
+            if (retryNeeded && isActive.get()) {
+                scheduleAutoReconnect("Nouvelle tentative après échec réseau")
             }
         }
     }
@@ -415,17 +572,29 @@ class SimliVideoAvatarManager(context: Context) {
                 when (newState) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
+                        iceDisconnectGraceJob?.cancel()
                         isIceConnected.set(true)
                         ensureSpeakerphoneIfNoHeadset()
                         updateLiveReadiness()
                     }
-                    PeerConnection.IceConnectionState.DISCONNECTED,
+                    PeerConnection.IceConnectionState.DISCONNECTED -> {
+                        isIceConnected.set(false)
+                        if (isActive.get()) {
+                            iceDisconnectGraceJob?.cancel()
+                            iceDisconnectGraceJob = scope.launch {
+                                delay(3_200L)
+                                if (isActive.get() && !isIceConnected.get()) {
+                                    scheduleAutoReconnect("ICE DISCONNECTED persistant")
+                                }
+                            }
+                        }
+                    }
                     PeerConnection.IceConnectionState.FAILED,
                     PeerConnection.IceConnectionState.CLOSED -> {
+                        iceDisconnectGraceJob?.cancel()
                         isIceConnected.set(false)
-                        if (isActive.get() && newState != PeerConnection.IceConnectionState.DISCONNECTED) {
-                            _errorNotice.value = "Flux vidéo Simli interrompu par le réseau ou VPN • Voix active"
-                            _state.value = SimliAvatarState.ERROR
+                        if (isActive.get()) {
+                            scheduleAutoReconnect("ICE $newState")
                         }
                     }
                     else -> {}
@@ -590,15 +759,15 @@ class SimliVideoAvatarManager(context: Context) {
                             // 160ms de silence initial (16kHz * 2 octets * 0.16s) pour amorcer le flux vidéo WebRTC
                             try {
                                 webSocket.send(ByteString.of(*ByteArray(5120)))
+                                lastAudioSentToSimliAtMs = System.currentTimeMillis()
                             } catch (_: Throwable) {}
                             updateLiveReadiness()
                             mediaWatchdogJob?.cancel()
                             mediaWatchdogJob = scope.launch {
                                 delay(10_000L)
                                 if (isActive.get() && !hasFirstVideoFrame.get()) {
-                                    Log.w(TAG, "Aucune image vidéo WebRTC Simli reçue après 10s (réseau/VPN)")
-                                    _errorNotice.value = "Flux vidéo Simli bloqué par le réseau ou VPN • Voix active"
-                                    _state.value = SimliAvatarState.ERROR
+                                    Log.w(TAG, "Aucune image vidéo WebRTC Simli reçue après 10s -> reconnexion automatique")
+                                    scheduleAutoReconnect("Aucune image après 10s")
                                 }
                             }
                         }
@@ -623,6 +792,9 @@ class SimliVideoAvatarManager(context: Context) {
                             expectedSimliPlaybackEndAtMs = 0L
                             _isAvatarSpeaking.value = false
                             isReadyForAudio.set(false)
+                            if (isActive.get()) {
+                                scheduleAutoReconnect("Message serveur Simli : $trimmed")
+                            }
                         }
                         trimmed.startsWith("{") -> {
                             try {
@@ -653,16 +825,20 @@ class SimliVideoAvatarManager(context: Context) {
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     Log.w(TAG, "Simli WebSocket failure: ${t.message}")
+                    val duringSetup = !answerDeferred.isCompleted
                     if (!wsOpenDeferred.isCompleted) wsOpenDeferred.completeExceptionally(t)
                     if (!answerDeferred.isCompleted) answerDeferred.completeExceptionally(t)
                     isReadyForAudio.set(false)
-                    if (isActive.get() && _state.value != SimliAvatarState.KEY_MISSING) {
-                        _state.value = SimliAvatarState.ERROR
+                    if (!duringSetup && isActive.get() && _state.value != SimliAvatarState.KEY_MISSING) {
+                        scheduleAutoReconnect("WebSocket Simli coupé : ${t.message}")
                     }
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     isReadyForAudio.set(false)
+                    if (isActive.get() && answerDeferred.isCompleted) {
+                        scheduleAutoReconnect("WebSocket Simli fermé ($code)")
+                    }
                 }
             }
         )
@@ -704,7 +880,7 @@ class SimliVideoAvatarManager(context: Context) {
             }
         }
         if (eglBase == null) {
-            eglBase = EglBase.create()
+            eglBase = EglBase.create(null, EglBase.CONFIG_RGBA)
         }
         val eglCtx = eglBase!!.eglBaseContext
         if (audioDeviceModule == null) {
@@ -844,29 +1020,47 @@ class SimliVideoAvatarManager(context: Context) {
                     offset += len
                 }
             }
+            lastAudioSentToSimliAtMs = now
         } catch (t: Throwable) {
             Log.w(TAG, "Envoi PCM vers Simli échoué : ${t.message}")
         }
     }
 
     fun skipPendingAudio() {
+        val now = System.currentTimeMillis()
+        val shouldSkip = shouldSendSimliSkip(
+            isActive = isActive.get(),
+            isAvatarSpeaking = _isAvatarSpeaking.value,
+            expectedPlaybackEndAtMs = expectedSimliPlaybackEndAtMs,
+            lastSkipSentAtMs = lastSkipSentAtMs,
+            nowMs = now
+        )
         speakStateWatchdogJob?.cancel()
         expectedSimliPlaybackEndAtMs = 0L
         avatarSpeakStartedAtMs = 0L
         _isAvatarSpeaking.value = false
-        if (!isActive.get()) return
+        if (!shouldSkip) return
+        lastSkipSentAtMs = now
         try {
             webSocket?.send("SKIP")
+            lastAudioSentToSimliAtMs = now
         } catch (_: Throwable) {}
     }
 
     private fun cleanupConnectionOnly() {
         mediaWatchdogJob?.cancel()
         mediaWatchdogJob = null
+        streamHealthWatchdogJob?.cancel()
+        streamHealthWatchdogJob = null
+        iceDisconnectGraceJob?.cancel()
+        iceDisconnectGraceJob = null
         speakStateWatchdogJob?.cancel()
         speakStateWatchdogJob = null
         expectedSimliPlaybackEndAtMs = 0L
         avatarSpeakStartedAtMs = 0L
+        liveSinceAtMs = 0L
+        lastVideoFrameAtMs = 0L
+        lastAudioSentToSimliAtMs = 0L
         isReadyForAudio.set(false)
         isIceConnected.set(false)
         hasFirstVideoFrame.set(false)
@@ -883,6 +1077,9 @@ class SimliVideoAvatarManager(context: Context) {
 
     fun stop() {
         isActive.set(false)
+        isReconnecting.set(false)
+        reconnectJob?.cancel()
+        reconnectJob = null
         connectJob?.cancel()
         connectJob = null
         cleanupConnectionOnly()

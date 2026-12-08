@@ -89,6 +89,24 @@ class GoogleGeminiLiveCallManager(
             return lastAiServerActivityMs > 0L && (nowMs - lastAiServerActivityMs) < 2_500L
         }
 
+        internal fun shouldInterruptExternalAvatarOnServerInterrupt(
+            isVideoMode: Boolean,
+            isResponseInProgress: Boolean,
+            acceptingAiAudio: Boolean,
+            isPlaybackWorkerWriting: Boolean,
+            hasQueuedPlayback: Boolean,
+            isSamSpeakingState: Boolean,
+            isExternalAvatarSpeaking: Boolean
+        ): Boolean {
+            if (!isVideoMode) return false
+            return isResponseInProgress ||
+                acceptingAiAudio ||
+                isPlaybackWorkerWriting ||
+                hasQueuedPlayback ||
+                isSamSpeakingState ||
+                isExternalAvatarSpeaking
+        }
+
         private const val SAM_AI_LIVE_INSTRUCTIONS = """
 LANGUE OBLIGATOIRE ET EXCLUSIVE : FRANÇAIS UNIQUEMENT.
 - Tu dois TOUJOURS comprendre l'interlocuteur en français et répondre EXCLUSIVEMENT en français clair, fluide et naturel.
@@ -525,6 +543,16 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
 
     private fun handleLiveServerContent(msg: DirectLiveServerEvent) {
         if (msg.interrupted) {
+            val externalSpeaking = try { isExternalAvatarSpeaking() } catch (_: Throwable) { false }
+            val shouldInterruptAvatar = shouldInterruptExternalAvatarOnServerInterrupt(
+                isVideoMode = isVideoMode.get(),
+                isResponseInProgress = isResponseInProgress.get(),
+                acceptingAiAudio = acceptingAiAudio.get(),
+                isPlaybackWorkerWriting = isPlaybackWorkerWriting.get(),
+                hasQueuedPlayback = pcmPlaybackQueue.isNotEmpty(),
+                isSamSpeakingState = _callState.value == VoiceCallState.SAM_SPEAKING,
+                isExternalAvatarSpeaking = externalSpeaking
+            )
             thinkingWatchdogJob?.cancel()
             aiResponseWatchdogJob?.cancel()
             isPlaybackManuallyCancelled.set(false)
@@ -532,7 +560,9 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
             acceptingAiAudio.set(false)
             isResponseInProgress.set(false)
             stopAndFlushPlayback()
-            try { onInterruptExternalAvatar() } catch (_: Throwable) {}
+            if (shouldInterruptAvatar) {
+                try { onInterruptExternalAvatar() } catch (_: Throwable) {}
+            }
             currentAiTranscriptBuilder.clear()
             _aiTranscript.value = ""
             _callState.value = VoiceCallState.USER_SPEAKING
