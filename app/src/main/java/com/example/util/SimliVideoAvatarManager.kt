@@ -105,11 +105,60 @@ internal fun resample24kTo16kPcm(pcm24k: ByteArray): ByteArray {
     return out
 }
 
+internal fun selectPreferredVideoCodecNames(
+    codecNames: List<String>,
+    softwareOnly: Boolean
+): List<String> {
+    val swCodecs = setOf("VP8", "VP9", "AV1")
+    val hwVideoCodecs = setOf("H264", "H265", "HEVC")
+    val hasSw = codecNames.any { it.uppercase() in swCodecs }
+    val filtered = if (softwareOnly && hasSw) {
+        codecNames.filter { it.uppercase() !in hwVideoCodecs }
+    } else {
+        codecNames
+    }
+    return filtered.sortedBy { name ->
+        when (name.uppercase()) {
+            "VP8" -> 0
+            "VP9" -> 1
+            "AV1" -> 2
+            "H264" -> 3
+            "RTX", "RED", "ULPFEC" -> 4
+            else -> 5
+        }
+    }
+}
+
+internal fun <T> selectPreferredVideoCodecs(
+    allCodecs: List<T>,
+    softwareOnly: Boolean,
+    nameSelector: (T) -> String
+): List<T> {
+    val swCodecs = setOf("VP8", "VP9", "AV1")
+    val hwVideoCodecs = setOf("H264", "H265", "HEVC")
+    val hasSw = allCodecs.any { nameSelector(it).uppercase() in swCodecs }
+    val filtered = if (softwareOnly && hasSw) {
+        allCodecs.filter { nameSelector(it).uppercase() !in hwVideoCodecs }
+    } else {
+        allCodecs
+    }
+    return filtered.sortedBy { codec ->
+        when (nameSelector(codec).uppercase()) {
+            "VP8" -> 0
+            "VP9" -> 1
+            "AV1" -> 2
+            "H264" -> 3
+            "RTX", "RED", "ULPFEC" -> 4
+            else -> 5
+        }
+    }
+}
+
 /**
  * Fabrique de décodeurs vidéo donnant priorité au décodage logiciel I420 (VP8/VP9/AV1)
  * pour éviter les artefacts couleur (pixels verts/roses/chrominance décalée) fréquents sur
  * les décodeurs matériels MediaCodec (Kirin/MediaTek/Mali), tout en conservant le repli matériel
- * pour les flux H.264 si nécessaire.
+ * uniquement si Simli rejette une négociation purement logicielle.
  */
 private class SoftwareFirstVideoDecoderFactory(
     eglContext: EglBase.Context?
@@ -185,7 +234,14 @@ class SimliVideoAvatarManager(context: Context) {
     private val isIceConnected = AtomicBoolean(false)
     private val hasFirstVideoFrame = AtomicBoolean(false)
     private var mediaWatchdogJob: Job? = null
+    private var speakStateWatchdogJob: Job? = null
     private var probedVideoTrack: VideoTrack? = null
+
+    @Volatile
+    private var avatarSpeakStartedAtMs: Long = 0L
+
+    @Volatile
+    private var expectedSimliPlaybackEndAtMs: Long = 0L
 
     private val frameProbeSink = VideoSink { _: VideoFrame? ->
         if (hasFirstVideoFrame.compareAndSet(false, true)) {
@@ -306,9 +362,40 @@ class SimliVideoAvatarManager(context: Context) {
         ensureWebRtcInitialized()
         if (!isActive.get()) return@withContext
 
-        val sessionToken = requestSessionToken(apiKey, faceId)
         val iceServers = requestIceServers(apiKey)
         if (!isActive.get()) return@withContext
+
+        var lastError: Throwable? = null
+        // 1er essai : exclure H.264/HEVC de l'offre SDP pour forcer VP8/VP9 logiciel I420 (aucun artefact couleur vert/rose)
+        // Repli uniquement si le serveur rejette explicitement l'offre VP8-only.
+        for (softwareCodecsOnly in listOf(true, false)) {
+            if (!isActive.get()) return@withContext
+            try {
+                val sessionToken = requestSessionToken(apiKey, faceId)
+                if (!isActive.get()) return@withContext
+                connectWithPeerOffer(
+                    sessionToken = sessionToken,
+                    iceServers = iceServers,
+                    softwareCodecsOnly = softwareCodecsOnly
+                )
+                return@withContext
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                Log.w(TAG, "Tentative Simli (softwareOnly=$softwareCodecsOnly) échouée : ${t.message}")
+                cleanupConnectionOnly()
+                if (!softwareCodecsOnly || !isActive.get()) break
+            }
+        }
+        if (lastError != null) throw lastError
+    }
+
+    private suspend fun connectWithPeerOffer(
+        sessionToken: String,
+        iceServers: List<PeerConnection.IceServer>,
+        softwareCodecsOnly: Boolean
+    ) = withContext(Dispatchers.IO) {
 
         val factory = peerConnectionFactory ?: throw IllegalStateException("PeerConnectionFactory non initialisé")
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
@@ -418,17 +505,18 @@ class SimliVideoAvatarManager(context: Context) {
             val videoCaps = factory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
             val allCodecs = videoCaps?.codecs.orEmpty()
             if (allCodecs.isNotEmpty()) {
-                // Prioriser VP8/VP9 (décodés proprement en logiciel I420) avant H.264 matériel
-                val prioritized = allCodecs.sortedBy { codec ->
-                    when (codec.name.uppercase()) {
-                        "VP8" -> 0
-                        "VP9" -> 1
-                        "AV1" -> 2
-                        "H264" -> 3
-                        else -> 4
-                    }
+                val prioritized = selectPreferredVideoCodecs(
+                    allCodecs = allCodecs,
+                    softwareOnly = softwareCodecsOnly,
+                    nameSelector = { it.name }
+                )
+                if (prioritized.isNotEmpty()) {
+                    videoTransceiver.setCodecPreferences(prioritized)
+                    Log.d(
+                        TAG,
+                        "Codecs vidéo Simli négociés (softwareOnly=$softwareCodecsOnly): ${prioritized.joinToString { it.name }}"
+                    )
                 }
-                videoTransceiver.setCodecPreferences(prioritized)
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Préférence codec VP8 ignorée : ${t.message}")
@@ -514,13 +602,25 @@ class SimliVideoAvatarManager(context: Context) {
                                 }
                             }
                         }
-                        trimmed == "SPEAK" -> _isAvatarSpeaking.value = true
-                        trimmed == "SILENT" -> _isAvatarSpeaking.value = false
+                        trimmed == "SPEAK" -> {
+                            avatarSpeakStartedAtMs = System.currentTimeMillis()
+                            _isAvatarSpeaking.value = true
+                            startSpeakStateWatchdog()
+                        }
+                        trimmed == "SILENT" -> {
+                            speakStateWatchdogJob?.cancel()
+                            expectedSimliPlaybackEndAtMs = 0L
+                            _isAvatarSpeaking.value = false
+                        }
                         trimmed == "ACK" -> {}
                         trimmed.startsWith("ENDFRAME") -> {
+                            speakStateWatchdogJob?.cancel()
+                            expectedSimliPlaybackEndAtMs = 0L
                             _isAvatarSpeaking.value = false
                         }
                         trimmed == "STOP" || trimmed == "CLOSING" -> {
+                            speakStateWatchdogJob?.cancel()
+                            expectedSimliPlaybackEndAtMs = 0L
                             _isAvatarSpeaking.value = false
                             isReadyForAudio.set(false)
                         }
@@ -701,12 +801,36 @@ class SimliVideoAvatarManager(context: Context) {
         return result
     }
 
+    private fun startSpeakStateWatchdog() {
+        speakStateWatchdogJob?.cancel()
+        speakStateWatchdogJob = scope.launch {
+            while (isActive.get() && _isAvatarSpeaking.value) {
+                delay(300L)
+                val now = System.currentTimeMillis()
+                val silentSinceExpectedEnd = expectedSimliPlaybackEndAtMs in 1L..now &&
+                    (now - expectedSimliPlaybackEndAtMs) > 1_800L
+                val silentSinceSpeakStart = expectedSimliPlaybackEndAtMs == 0L &&
+                    avatarSpeakStartedAtMs > 0L &&
+                    (now - avatarSpeakStartedAtMs) > 2_500L
+                if (silentSinceExpectedEnd || silentSinceSpeakStart) {
+                    Log.w(TAG, "Watchdog parole Simli expiré -> déblocage état speaking")
+                    _isAvatarSpeaking.value = false
+                    expectedSimliPlaybackEndAtMs = 0L
+                    break
+                }
+            }
+        }
+    }
+
     fun sendGeminiPcm24k(pcm24kBytes: ByteArray) {
         if (!isStreamingAudioReady() || pcm24kBytes.isEmpty()) return
         val ws = webSocket ?: return
         if (ws.queueSize() > 512_000L) return
         val pcm16k = resample24kTo16kPcm(pcm24kBytes)
         if (pcm16k.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val chunkDurationMs = (pcm16k.size * 1000L) / (16_000L * 2L)
+        expectedSimliPlaybackEndAtMs = maxOf(now, expectedSimliPlaybackEndAtMs) + chunkDurationMs
         try {
             val maxFrameBytes = 4_800 // ~150 ms à 16 kHz mono 16-bit
             if (pcm16k.size <= maxFrameBytes) {
@@ -726,6 +850,9 @@ class SimliVideoAvatarManager(context: Context) {
     }
 
     fun skipPendingAudio() {
+        speakStateWatchdogJob?.cancel()
+        expectedSimliPlaybackEndAtMs = 0L
+        avatarSpeakStartedAtMs = 0L
         _isAvatarSpeaking.value = false
         if (!isActive.get()) return
         try {
@@ -736,6 +863,10 @@ class SimliVideoAvatarManager(context: Context) {
     private fun cleanupConnectionOnly() {
         mediaWatchdogJob?.cancel()
         mediaWatchdogJob = null
+        speakStateWatchdogJob?.cancel()
+        speakStateWatchdogJob = null
+        expectedSimliPlaybackEndAtMs = 0L
+        avatarSpeakStartedAtMs = 0L
         isReadyForAudio.set(false)
         isIceConnected.set(false)
         hasFirstVideoFrame.set(false)

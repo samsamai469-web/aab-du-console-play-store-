@@ -84,6 +84,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -802,32 +803,29 @@ fun SamAiVideoAvatarPane(
                 )
         ) {
             if (hasLiveSimliVideo) {
-                val rendererView = remember(context) { SimliTextureVideoView(context) }
+                key(simliEglContext, simliVideoTrack) {
+                    val rendererView = remember(context) { SimliTextureVideoView(context) }
 
-                AndroidView(
-                    factory = { rendererView },
-                    modifier = Modifier.fillMaxSize()
-                )
+                    AndroidView(
+                        factory = { rendererView },
+                        modifier = Modifier.fillMaxSize()
+                    )
 
-                DisposableEffect(rendererView, simliEglContext, simliVideoTrack) {
-                    val track = simliVideoTrack
-                    val egl = simliEglContext
-                    rendererView.ensureInitialized(egl)
-                    try {
-                        track.addSink(rendererView)
-                    } catch (t: Throwable) {
-                        Log.w(VIDEO_CALL_TAG, "addSink Simli : ${t.message}")
-                    }
-                    onDispose {
+                    DisposableEffect(rendererView, simliEglContext, simliVideoTrack) {
+                        val track = simliVideoTrack
+                        val egl = simliEglContext
+                        rendererView.ensureInitialized(egl)
                         try {
-                            track.removeSink(rendererView)
-                        } catch (_: Throwable) {}
-                    }
-                }
-
-                DisposableEffect(rendererView) {
-                    onDispose {
-                        rendererView.releaseRenderer()
+                            track.addSink(rendererView)
+                        } catch (t: Throwable) {
+                            Log.w(VIDEO_CALL_TAG, "addSink Simli : ${t.message}")
+                        }
+                        onDispose {
+                            try {
+                                track.removeSink(rendererView)
+                            } catch (_: Throwable) {}
+                            rendererView.releaseRenderer()
+                        }
                     }
                 }
             } else {

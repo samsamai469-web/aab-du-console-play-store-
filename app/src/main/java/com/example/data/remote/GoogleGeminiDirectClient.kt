@@ -102,12 +102,19 @@ data class DirectLiveServerEvent(
 
 class DirectGeminiLiveSession internal constructor(
     private val webSocket: WebSocket,
-    private val eventChannel: Channel<DirectLiveServerEvent>
+    private val eventChannel: Channel<DirectLiveServerEvent>,
+    private val closedState: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false)
 ) {
+    fun isOpen(): Boolean = !closedState.get()
+
+    internal fun markClosed() {
+        closedState.set(true)
+    }
+
     fun receive(): Flow<DirectLiveServerEvent> = eventChannel.receiveAsFlow()
 
     fun sendAudioRealtime(pcmBytes: ByteArray, mimeType: String = "audio/pcm;rate=16000"): Boolean {
-        if (pcmBytes.isEmpty()) return true
+        if (closedState.get() || pcmBytes.isEmpty()) return !closedState.get()
         val payload = buildJsonObject {
             putJsonObject("realtimeInput") {
                 putJsonObject("audio") {
@@ -120,7 +127,7 @@ class DirectGeminiLiveSession internal constructor(
     }
 
     fun sendVideoFrameRealtime(jpegBytes: ByteArray, mimeType: String = "image/jpeg"): Boolean {
-        if (jpegBytes.isEmpty()) return true
+        if (closedState.get() || jpegBytes.isEmpty()) return !closedState.get()
         val payload = buildJsonObject {
             putJsonObject("realtimeInput") {
                 putJsonObject("video") {
@@ -133,7 +140,7 @@ class DirectGeminiLiveSession internal constructor(
     }
 
     fun sendTextTurn(text: String): Boolean {
-        if (text.isBlank()) return true
+        if (closedState.get() || text.isBlank()) return !closedState.get()
         val payload = buildJsonObject {
             putJsonObject("clientContent") {
                 put(
@@ -159,6 +166,7 @@ class DirectGeminiLiveSession internal constructor(
     }
 
     fun sendAudioStreamEnd(): Boolean {
+        if (closedState.get()) return false
         val payload = buildJsonObject {
             putJsonObject("realtimeInput") {
                 put("audioStreamEnd", true)
@@ -168,6 +176,7 @@ class DirectGeminiLiveSession internal constructor(
     }
 
     fun close() {
+        closedState.set(true)
         try {
             webSocket.close(1000, "Session closed")
         } catch (_: Throwable) {}
@@ -239,15 +248,29 @@ object GoogleGeminiDirectClient {
         return clean
     }
 
-    private fun buildRequestJson(
+    internal fun buildThinkingConfigForModel(model: String, minimizeThinking: Boolean): JsonObject? {
+        if (!minimizeThinking) return null
+        val lower = model.lowercase()
+        if (lower.contains("tts") || lower.contains("live") || lower.contains("native-audio")) return null
+        return when {
+            lower.contains("2.5") -> buildJsonObject { put("thinkingBudget", 0) }
+            lower.contains("gemini-3") -> buildJsonObject { put("thinkingLevel", "MINIMAL") }
+            else -> null
+        }
+    }
+
+    internal fun buildRequestJson(
         contents: List<DirectContentInput>,
         systemInstruction: String? = null,
         enableGoogleSearch: Boolean = false,
         temperature: Float? = null,
         maxOutputTokens: Int? = null,
         responseModalities: List<String>? = null,
-        speechConfig: DirectSpeechConfig? = null
+        speechConfig: DirectSpeechConfig? = null,
+        model: String = "",
+        minimizeThinking: Boolean = false
     ): String {
+        val thinkingJson = buildThinkingConfigForModel(model, minimizeThinking)
         val root = buildJsonObject {
             put(
                 "contents",
@@ -313,7 +336,8 @@ object GoogleGeminiDirectClient {
             val hasGenConfig = temperature != null ||
                 maxOutputTokens != null ||
                 !responseModalities.isNullOrEmpty() ||
-                speechConfig != null
+                speechConfig != null ||
+                thinkingJson != null
             if (hasGenConfig) {
                 putJsonObject("generationConfig") {
                     if (temperature != null) put("temperature", temperature)
@@ -337,6 +361,9 @@ object GoogleGeminiDirectClient {
                                 put("languageCode", speechConfig.languageCode)
                             }
                         }
+                    }
+                    if (thinkingJson != null) {
+                        put("thinkingConfig", thinkingJson)
                     }
                 }
             }
@@ -462,7 +489,8 @@ object GoogleGeminiDirectClient {
         temperature: Float? = null,
         maxOutputTokens: Int? = null,
         responseModalities: List<String>? = null,
-        speechConfig: DirectSpeechConfig? = null
+        speechConfig: DirectSpeechConfig? = null,
+        minimizeThinking: Boolean = false
     ): DirectGenerationResult = withContext(Dispatchers.IO) {
         val validKey = requireValidApiKey(apiKey)
         val payload = buildRequestJson(
@@ -472,7 +500,9 @@ object GoogleGeminiDirectClient {
             temperature = temperature,
             maxOutputTokens = maxOutputTokens,
             responseModalities = responseModalities,
-            speechConfig = speechConfig
+            speechConfig = speechConfig,
+            model = model,
+            minimizeThinking = minimizeThinking
         )
         val request = Request.Builder()
             .url("$REST_BASE/$model:generateContent")
@@ -506,6 +536,7 @@ object GoogleGeminiDirectClient {
         maxOutputTokens: Int? = null,
         responseModalities: List<String>? = null,
         speechConfig: DirectSpeechConfig? = null,
+        minimizeThinking: Boolean = false,
         onChunk: suspend (DirectStreamChunk) -> Unit
     ) = withContext(Dispatchers.IO) {
         val validKey = requireValidApiKey(apiKey)
@@ -516,7 +547,9 @@ object GoogleGeminiDirectClient {
             temperature = temperature,
             maxOutputTokens = maxOutputTokens,
             responseModalities = responseModalities,
-            speechConfig = speechConfig
+            speechConfig = speechConfig,
+            model = model,
+            minimizeThinking = minimizeThinking
         )
         val request = Request.Builder()
             .url("$REST_BASE/$model:streamGenerateContent?alt=sse")
@@ -637,6 +670,7 @@ object GoogleGeminiDirectClient {
             }
         }.toString()
 
+        val sessionClosedState = java.util.concurrent.atomic.AtomicBoolean(false)
         val req = Request.Builder()
             .url(wsUrl)
             .header("x-goog-api-key", validKey)
@@ -647,6 +681,7 @@ object GoogleGeminiDirectClient {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     val sent = webSocket.send(setupJson)
                     if (!sent && !setupReady.isCompleted) {
+                        sessionClosedState.set(true)
                         setupReady.completeExceptionally(
                             IOException("Échec d'envoi de la configuration Live WebSocket.")
                         )
@@ -662,6 +697,7 @@ object GoogleGeminiDirectClient {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    sessionClosedState.set(true)
                     val code = response?.code
                     val err = if (code != null) {
                         val body = try { response.body?.string() } catch (_: Throwable) { null }
@@ -679,6 +715,7 @@ object GoogleGeminiDirectClient {
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    sessionClosedState.set(true)
                     if (!setupReady.isCompleted) {
                         setupReady.completeExceptionally(
                             IOException("Connexion Live fermée ($code): $reason")
@@ -693,12 +730,14 @@ object GoogleGeminiDirectClient {
             withTimeout(setupTimeoutMs) {
                 setupReady.await()
             }
-            DirectGeminiLiveSession(ws, eventChannel)
+            DirectGeminiLiveSession(ws, eventChannel, sessionClosedState)
         } catch (ce: CancellationException) {
+            sessionClosedState.set(true)
             try { ws.cancel() } catch (_: Throwable) {}
             eventChannel.close()
             throw ce
         } catch (t: Throwable) {
+            sessionClosedState.set(true)
             try { ws.cancel() } catch (_: Throwable) {}
             eventChannel.close()
             throw t

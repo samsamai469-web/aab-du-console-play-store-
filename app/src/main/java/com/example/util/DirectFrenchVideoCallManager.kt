@@ -64,14 +64,14 @@ class DirectFrenchVideoCallManager(
         private const val TAG = "DirectFrenchVideoCall"
         private const val SAMPLE_RATE = 16000
         private const val FRAME_BYTES = 640 // 20 ms à 16 kHz mono 16-bit
-        private const val PRE_ROLL_FRAMES = 10 // 200 ms avant la détection
-        private const val END_HOLD_FRAMES = 18 // ~360 ms de silence avant envoi rapide
-        private const val MIN_VOICED_FRAMES = 6 // ~120 ms minimum pour ignorer les clics
-        private const val MIN_TURN_PCM_BYTES = 4_800 // 150 ms
+        private const val PRE_ROLL_FRAMES = 12 // 240 ms avant la détection pour capter le tout début des mots
+        private const val END_HOLD_FRAMES = 22 // ~440 ms de silence sans couper les pauses naturelles
+        private const val MIN_VOICED_FRAMES = 5 // ~100 ms minimum pour les mots courts ("Oui", "Non", "Dis")
+        private const val MIN_TURN_PCM_BYTES = 4_000 // 125 ms
         private const val MAX_TURN_PCM_BYTES = 320_000 // 10 s max
         private const val CAMERA_FRAME_FRESH_MS = 4_500L
-        private const val FIRST_TOKEN_TIMEOUT_MS = 9_000L
-        private const val POST_SPEECH_ECHO_GUARD_MS = 280L
+        private const val FIRST_TOKEN_TIMEOUT_MS = 5_000L
+        private const val POST_SPEECH_ECHO_GUARD_MS = 260L
 
         @Volatile
         private var preferredWorkingModel: String? = null
@@ -92,6 +92,7 @@ class DirectFrenchVideoCallManager(
     private var noiseSuppressor: NoiseSuppressor? = null
 
     private val isActiveCall = AtomicBoolean(false)
+    private val isVideoMode = AtomicBoolean(true)
     private val isMuted = AtomicBoolean(false)
     private val forceCommitTurn = AtomicBoolean(false)
     private val turnGeneration = AtomicLong(0L)
@@ -112,8 +113,12 @@ class DirectFrenchVideoCallManager(
     private val _aiTranscript = MutableStateFlow("")
     val aiTranscript: StateFlow<String> = _aiTranscript.asStateFlow()
 
-    fun startCall() {
+    fun startCall(videoMode: Boolean = true) {
         if (isActiveCall.getAndSet(true)) return
+        isVideoMode.set(videoMode)
+        if (!videoMode) {
+            latestCameraFrame.set(null)
+        }
         TtsManager.stopAllActiveTts()
         SpeechRecognitionManager.pauseAllActiveRecognizersForTts()
         isMuted.set(false)
@@ -147,7 +152,9 @@ class DirectFrenchVideoCallManager(
         recordingJob = null
         releaseAudioRecorder()
         ttsManager.stop()
-        simliManager.skipPendingAudio()
+        if (isVideoMode.get()) {
+            simliManager.skipPendingAudio()
+        }
         _soundLevel.value = 0f
         _userTranscript.value = ""
         _aiTranscript.value = ""
@@ -165,7 +172,7 @@ class DirectFrenchVideoCallManager(
     }
 
     fun updateCameraFrame(jpegBytes: ByteArray) {
-        if (jpegBytes.isNotEmpty()) {
+        if (isVideoMode.get() && jpegBytes.isNotEmpty()) {
             latestCameraFrame.set(System.currentTimeMillis() to jpegBytes)
         }
     }
@@ -182,7 +189,9 @@ class DirectFrenchVideoCallManager(
         activeTurnJob?.cancel()
         activeTurnJob = null
         ttsManager.stop()
-        simliManager.skipPendingAudio()
+        if (isVideoMode.get()) {
+            simliManager.skipPendingAudio()
+        }
         playbackEndGuardUntilMs = System.currentTimeMillis() + 220L
         _aiTranscript.value = ""
         _userTranscript.value = ""
@@ -210,6 +219,7 @@ class DirectFrenchVideoCallManager(
     }
 
     private fun getFreshCameraFrame(): ByteArray? {
+        if (!isVideoMode.get()) return null
         val entry = latestCameraFrame.get() ?: return null
         val ageMs = System.currentTimeMillis() - entry.first
         return if (ageMs <= CAMERA_FRAME_FRESH_MS) entry.second else null
@@ -221,7 +231,7 @@ class DirectFrenchVideoCallManager(
         if (state == VoiceCallState.THINKING || state == VoiceCallState.SAM_SPEAKING) return true
         if (ttsManager.isSpeaking()) return true
         if (TtsManager.isAnyTtsSpeakingOrCoolingDown(POST_SPEECH_ECHO_GUARD_MS)) return true
-        if (simliManager.isAvatarSpeaking.value) return true
+        if (isVideoMode.get() && simliManager.isAvatarSpeaking.value) return true
         return playbackEndGuardUntilMs > 0L && now < playbackEndGuardUntilMs
     }
 
@@ -291,7 +301,7 @@ class DirectFrenchVideoCallManager(
             val frameBuf = ByteArray(FRAME_BYTES)
             val preRoll = ArrayDeque<ByteArray>(PRE_ROLL_FRAMES + 2)
             val turnBuffer = ByteArrayOutputStream(64_000)
-            var ambientFloor = 24.0
+            var ambientFloor = 18.0
             var initialSkip = 0
             var wasLocked = false
             var postLockFlush = 0
@@ -300,143 +310,147 @@ class DirectFrenchVideoCallManager(
             var capturingTurn = false
             var zeroErrFrames = 0
 
-            while (isActive && isActiveCall.get()) {
-                val readBytes = recorder.read(frameBuf, 0, frameBuf.size)
-                if (readBytes <= 0) {
-                    zeroErrFrames++
-                    if (zeroErrFrames > 60) {
-                        mainHandler.post { onErrorNotice("Flux microphone interrompu.") }
-                        break
-                    }
-                    delay(10L)
-                    continue
-                }
-                zeroErrFrames = 0
-
-                if (initialSkip < 3) {
-                    initialSkip++
-                    continue
-                }
-
-                val now = System.currentTimeMillis()
-                if (isMicLockedForOutput(now)) {
-                    if (_callState.value == VoiceCallState.SAM_SPEAKING) {
-                        _soundLevel.value = ttsManager.ttsSoundLevel.value
-                    } else {
-                        _soundLevel.value = 0f
-                    }
-                    preRoll.clear()
-                    turnBuffer.reset()
-                    voiceHoldFrames = 0
-                    speechFramesInTurn = 0
-                    capturingTurn = false
-                    forceCommitTurn.set(false)
-                    wasLocked = true
-                    continue
-                } else if (wasLocked) {
-                    wasLocked = false
-                    postLockFlush = 4
-                    preRoll.clear()
-                    turnBuffer.reset()
-                    voiceHoldFrames = 0
-                    speechFramesInTurn = 0
-                    capturingTurn = false
-                    _soundLevel.value = 0f
-                    continue
-                }
-
-                if (postLockFlush > 0) {
-                    postLockFlush--
-                    _soundLevel.value = 0f
-                    continue
-                }
-
-                var sumSq = 0.0
-                val samples = readBytes / 2
-                var i = 0
-                while (i + 1 < readBytes) {
-                    val low = frameBuf[i].toInt() and 0xFF
-                    val high = frameBuf[i + 1].toInt()
-                    val s = (high shl 8) or low
-                    sumSq += (s * s).toDouble()
-                    i += 2
-                }
-                val rms = if (samples > 0) sqrt(sumSq / samples) else 0.0
-                if (!capturingTurn && rms in 1.0..95.0) {
-                    ambientFloor = (ambientFloor * 0.90 + rms * 0.10).coerceIn(18.0, 95.0)
-                }
-
-                val vocalGate = maxOf(28.0, ambientFloor * 1.24).coerceAtMost(98.0)
-                val isVoice = rms >= vocalGate
-
-                if (isVoice) {
-                    voiceHoldFrames = END_HOLD_FRAMES
-                    speechFramesInTurn++
-                    if (!capturingTurn) {
-                        capturingTurn = true
-                        turnBuffer.reset()
-                        while (preRoll.isNotEmpty()) {
-                            val pre = preRoll.removeFirst()
-                            turnBuffer.write(pre)
+            try {
+                while (isActive && isActiveCall.get()) {
+                    val readBytes = recorder.read(frameBuf, 0, frameBuf.size)
+                    if (readBytes <= 0) {
+                        zeroErrFrames++
+                        if (zeroErrFrames > 60) {
+                            mainHandler.post { onErrorNotice("Flux microphone interrompu.") }
+                            break
                         }
+                        delay(10L)
+                        continue
                     }
-                } else if (voiceHoldFrames > 0) {
-                    voiceHoldFrames--
-                }
+                    zeroErrFrames = 0
 
-                val visualGate = maxOf(16.0, ambientFloor * 1.05)
-                _soundLevel.value = if (rms >= visualGate || isVoice || voiceHoldFrames > 0) {
-                    val linear = ((rms - ambientFloor * 0.70).coerceAtLeast(0.0) / 1100.0).coerceIn(0.0, 1.0)
-                    sqrt(linear).toFloat().coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
+                    if (initialSkip < 3) {
+                        initialSkip++
+                        continue
+                    }
 
-                val frameCopy = frameBuf.copyOfRange(0, readBytes)
-                if (capturingTurn) {
-                    if (isVoice || voiceHoldFrames > 0) {
+                    val now = System.currentTimeMillis()
+                    if (isMicLockedForOutput(now)) {
+                        if (_callState.value == VoiceCallState.SAM_SPEAKING) {
+                            _soundLevel.value = ttsManager.ttsSoundLevel.value
+                        } else {
+                            _soundLevel.value = 0f
+                        }
+                        preRoll.clear()
+                        turnBuffer.reset()
+                        voiceHoldFrames = 0
+                        speechFramesInTurn = 0
+                        capturingTurn = false
+                        forceCommitTurn.set(false)
+                        wasLocked = true
+                        continue
+                    } else if (wasLocked) {
+                        wasLocked = false
+                        postLockFlush = 3
+                        preRoll.clear()
+                        turnBuffer.reset()
+                        voiceHoldFrames = 0
+                        speechFramesInTurn = 0
+                        capturingTurn = false
+                        _soundLevel.value = 0f
+                        continue
+                    }
+
+                    if (postLockFlush > 0) {
+                        postLockFlush--
+                        _soundLevel.value = 0f
+                        continue
+                    }
+
+                    var sumSq = 0.0
+                    val samples = readBytes / 2
+                    var i = 0
+                    while (i + 1 < readBytes) {
+                        val low = frameBuf[i].toInt() and 0xFF
+                        val high = frameBuf[i + 1].toInt()
+                        val s = (high shl 8) or low
+                        sumSq += (s * s).toDouble()
+                        i += 2
+                    }
+                    val rms = if (samples > 0) sqrt(sumSq / samples) else 0.0
+                    if (!capturingTurn && rms in 1.0..60.0) {
+                        ambientFloor = (ambientFloor * 0.90 + rms * 0.10).coerceIn(12.0, 56.0)
+                    }
+
+                    val vocalGate = maxOf(20.0, ambientFloor * 1.18).coerceAtMost(72.0)
+                    val isVoice = rms >= vocalGate
+
+                    if (isVoice) {
+                        voiceHoldFrames = END_HOLD_FRAMES
+                        speechFramesInTurn++
+                        if (!capturingTurn) {
+                            capturingTurn = true
+                            turnBuffer.reset()
+                            while (preRoll.isNotEmpty()) {
+                                val pre = preRoll.removeFirst()
+                                turnBuffer.write(pre)
+                            }
+                        }
+                    } else if (voiceHoldFrames > 0) {
+                        voiceHoldFrames--
+                    }
+
+                    val visualGate = maxOf(14.0, ambientFloor * 1.05)
+                    _soundLevel.value = if (rms >= visualGate || isVoice || voiceHoldFrames > 0) {
+                        val linear = ((rms - ambientFloor * 0.70).coerceAtLeast(0.0) / 1000.0).coerceIn(0.0, 1.0)
+                        sqrt(linear).toFloat().coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+
+                    val frameCopy = frameBuf.copyOfRange(0, readBytes)
+                    if (capturingTurn) {
                         if (turnBuffer.size() < MAX_TURN_PCM_BYTES) {
                             turnBuffer.write(frameCopy)
                         }
-                    }
 
-                    val reachedEnd = (!isVoice && voiceHoldFrames == 0) ||
-                        turnBuffer.size() >= MAX_TURN_PCM_BYTES ||
-                        forceCommitTurn.getAndSet(false)
+                        val reachedEnd = (!isVoice && voiceHoldFrames == 0) ||
+                            turnBuffer.size() >= MAX_TURN_PCM_BYTES ||
+                            forceCommitTurn.getAndSet(false)
 
-                    if (reachedEnd) {
-                        val pcmBytes = turnBuffer.toByteArray()
-                        val validSpeech = speechFramesInTurn >= MIN_VOICED_FRAMES && pcmBytes.size >= MIN_TURN_PCM_BYTES
-                        turnBuffer.reset()
-                        preRoll.clear()
-                        capturingTurn = false
-                        voiceHoldFrames = 0
-                        speechFramesInTurn = 0
-                        _soundLevel.value = 0f
+                        if (reachedEnd) {
+                            val pcmBytes = turnBuffer.toByteArray()
+                            val validSpeech = speechFramesInTurn >= MIN_VOICED_FRAMES && pcmBytes.size >= MIN_TURN_PCM_BYTES
+                            turnBuffer.reset()
+                            preRoll.clear()
+                            capturingTurn = false
+                            voiceHoldFrames = 0
+                            speechFramesInTurn = 0
+                            _soundLevel.value = 0f
 
-                        if (validSpeech && isActiveCall.get()) {
-                            val gen = turnGeneration.incrementAndGet()
-                            val wav = wrapPcm16MonoAsWav(pcmBytes, SAMPLE_RATE)
-                            val camFrame = getFreshCameraFrame()
-                            _userTranscript.value = ""
-                            _aiTranscript.value = ""
-                            _callState.value = VoiceCallState.THINKING
-                            activeTurnJob?.cancel()
-                            activeTurnJob = scope.launch {
-                                processUserTurn(
-                                    gen = gen,
-                                    wavBytes = wav,
-                                    typedQuestion = null,
-                                    cameraJpeg = camFrame
-                                )
+                            if (validSpeech && isActiveCall.get()) {
+                                val gen = turnGeneration.incrementAndGet()
+                                val wav = wrapPcm16MonoAsWav(pcmBytes, SAMPLE_RATE)
+                                val camFrame = getFreshCameraFrame()
+                                _userTranscript.value = ""
+                                _aiTranscript.value = ""
+                                _callState.value = VoiceCallState.THINKING
+                                activeTurnJob?.cancel()
+                                activeTurnJob = scope.launch {
+                                    processUserTurn(
+                                        gen = gen,
+                                        wavBytes = wav,
+                                        typedQuestion = null,
+                                        cameraJpeg = camFrame
+                                    )
+                                }
                             }
                         }
+                    } else {
+                        if (preRoll.size >= PRE_ROLL_FRAMES) {
+                            preRoll.removeFirst()
+                        }
+                        preRoll.addLast(frameCopy)
                     }
-                } else {
-                    if (preRoll.size >= PRE_ROLL_FRAMES) {
-                        preRoll.removeFirst()
-                    }
-                    preRoll.addLast(frameCopy)
+                }
+            } finally {
+                if (audioRecord === recorder) {
+                    releaseAudioRecorder()
                 }
             }
         }
@@ -458,12 +472,18 @@ class DirectFrenchVideoCallManager(
                 return
             }
 
+            val videoModeActive = isVideoMode.get()
+            val effectiveFrame = if (videoModeActive) cameraJpeg else null
             val dateStr = SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRENCH).format(Date())
             val systemPrompt = buildString {
-                append("Tu es Sara, une jeune femme chaleureuse, vive et naturelle de Sam AI (créé par Abdoul Mohamine Sawadogo, un jeune Burkinabè). Nous sommes le $dateStr (octobre 2026).\n")
+                if (videoModeActive) {
+                    append("Tu es Sara, une jeune femme chaleureuse, vive et naturelle de Sam AI (créé par Abdoul Mohamine Sawadogo, un jeune Burkinabè). Utilise toujours les accords féminins. Nous sommes le $dateStr (décembre 2026).\n")
+                } else {
+                    append("Tu es Sam AI, un jeune homme chaleureux, vif et naturel (créé par Abdoul Mohamine Sawadogo, un jeune Burkinabè). Utilise toujours les accords masculins. Nous sommes le $dateStr (décembre 2026).\n")
+                }
                 append("LANGUE OBLIGATOIRE ET EXCLUSIVE : FRANÇAIS UNIQUEMENT.\n")
                 append("- Comprends parfaitement l'audio en français (y compris accents africains et burkinabè) sans basculer vers l'anglais, l'arabe ou l'espagnol.\n")
-                if (cameraJpeg != null) {
+                if (effectiveFrame != null) {
                     append("- Une image de la caméra en direct est jointe : observe-la attentivement. Lis le texte montré en priorité française avec tous les accents (é, è, ê, à, ç, ô, î, œ) sans confondre les mots français avec l'anglais. Si l'utilisateur salue ou montre quelque chose, réagis naturellement.\n")
                 }
                 append("- Si l'utilisateur dit 'Dis ...', 'Répète ...' ou 'Prononce ...', écris uniquement et mot pour mot ce qui est demandé.\n")
@@ -481,8 +501,8 @@ class DirectFrenchVideoCallManager(
             }
 
             val parts = mutableListOf<DirectPartInput>()
-            if (cameraJpeg != null && cameraJpeg.isNotEmpty()) {
-                parts.add(DirectPartInput(inlineDataBytes = cameraJpeg, inlineMimeType = "image/jpeg"))
+            if (effectiveFrame != null && effectiveFrame.isNotEmpty()) {
+                parts.add(DirectPartInput(inlineDataBytes = effectiveFrame, inlineMimeType = "image/jpeg"))
             }
             if (wavBytes != null && wavBytes.isNotEmpty()) {
                 parts.add(DirectPartInput(inlineDataBytes = wavBytes, inlineMimeType = "audio/wav"))
@@ -539,8 +559,8 @@ class DirectFrenchVideoCallManager(
                 val query = finalReply.removePrefix("[RECHERCHE_WEB]").trim().ifBlank { finalQuestion }
                 val cachedContext = LiveNewsFeedService.getInstantCachedSummary(query)
                 val searchParts = mutableListOf<DirectPartInput>()
-                if (cameraJpeg != null && cameraJpeg.isNotEmpty()) {
-                    searchParts.add(DirectPartInput(inlineDataBytes = cameraJpeg, inlineMimeType = "image/jpeg"))
+                if (effectiveFrame != null && effectiveFrame.isNotEmpty()) {
+                    searchParts.add(DirectPartInput(inlineDataBytes = effectiveFrame, inlineMimeType = "image/jpeg"))
                 }
                 searchParts.add(
                     DirectPartInput(
@@ -552,10 +572,11 @@ class DirectFrenchVideoCallManager(
                         }
                     )
                 )
+                val speakerPersona = if (videoModeActive) "Sara de Sam AI" else "Sam AI"
                 val searchReply = streamBestModelResponse(
                     apiKey = apiKey,
                     contents = listOf(DirectContentInput(role = "user", parts = searchParts)),
-                    systemPrompt = "Tu es Sara de Sam AI (octobre 2026). Réponds uniquement en français parlé, en 1 à 3 phrases claires et directes sans markdown.",
+                    systemPrompt = "Tu es $speakerPersona (décembre 2026). Réponds uniquement en français parlé, en 1 à 3 phrases claires et directes sans markdown.",
                     enableGoogleSearch = true,
                     maxOutputTokens = 190,
                     isStillValid = ::isStillValid
@@ -578,14 +599,14 @@ class DirectFrenchVideoCallManager(
 
             _userTranscript.value = finalQuestion
             _aiTranscript.value = cleanReply
-            speakSaraReply(gen, finalQuestion, cleanReply, ::isStillValid)
+            speakReply(gen, finalQuestion, cleanReply, videoModeActive, ::isStillValid)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.w(TAG, "Erreur tour vidéo Sara : ${t.message}", t)
+            Log.w(TAG, "Erreur tour appel : ${t.message}", t)
             if (isStillValid()) {
                 val friendly = UserErrorSanitizer.sanitizeAndRecord(
-                    source = "Appel vidéo Sara",
+                    source = if (isVideoMode.get()) "Appel vidéo Sara" else "Appel vocal Saturne",
                     throwable = t,
                     fallback = "Réponse momentanément indisponible."
                 )
@@ -608,99 +629,113 @@ class DirectFrenchVideoCallManager(
     ): String {
         val candidates = listOfNotNull(
             preferredWorkingModel,
-            "gemini-2.5-flash",
             AiRepository.LITE_GEMINI_MODEL,
-            "gemini-2.5-flash-lite",
             AiRepository.DEFAULT_GEMINI_MODEL,
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
             AiRepository.PREVIEW_FLASH_FALLBACK_MODEL
         ).distinct().filter { it !in unavailableModels }
-            .ifEmpty { listOf("gemini-2.5-flash", "gemini-2.5-flash-lite") }
+            .ifEmpty { listOf("gemini-2.5-flash-lite", "gemini-2.5-flash") }
 
         var lastError: Throwable? = null
         for (model in candidates) {
-            if (!isStillValid()) return ""
-            val acc = StringBuilder()
-            val firstTokenSignal = CompletableDeferred<Boolean>()
-            val timedOut = AtomicBoolean(false)
-            val errRef = AtomicReference<Throwable?>(null)
-
-            val job = scope.launch {
-                try {
-                    GoogleGeminiDirectClient.streamGenerateContent(
-                        apiKey = apiKey,
-                        model = model,
-                        contents = contents,
-                        systemInstruction = systemPrompt,
-                        enableGoogleSearch = enableGoogleSearch,
-                        temperature = if (enableGoogleSearch) 0.35f else 0.25f,
-                        maxOutputTokens = maxOutputTokens
-                    ) { chunk ->
-                        if (timedOut.get() || !isStillValid()) {
-                            throw CancellationException("TURN_CANCELLED")
-                        }
-                        if (chunk.text.isNotEmpty()) {
-                            firstTokenSignal.complete(true)
-                            acc.append(chunk.text)
-                            onPartial(acc.toString())
-                        }
-                    }
-                    firstTokenSignal.complete(acc.isNotEmpty())
-                } catch (ce: CancellationException) {
-                    firstTokenSignal.complete(false)
-                } catch (t: Throwable) {
-                    errRef.compareAndSet(null, t)
-                    firstTokenSignal.complete(false)
-                }
-            }
-
-            val gotFirst = withTimeoutOrNull(FIRST_TOKEN_TIMEOUT_MS) { firstTokenSignal.await() }
-            if (gotFirst == true) {
-                withTimeoutOrNull(14_000L) { job.join() }
-                val text = acc.toString().trim()
-                if (text.isNotBlank()) {
-                    preferredWorkingModel = model
-                    return text
-                }
+            val thinkingOptions = if (GoogleGeminiDirectClient.buildThinkingConfigForModel(model, true) != null) {
+                listOf(true, false)
             } else {
-                timedOut.set(true)
-                errRef.compareAndSet(
-                    null,
-                    java.net.SocketTimeoutException("Délai réseau dépassé sur $model (${FIRST_TOKEN_TIMEOUT_MS}ms)")
-                )
-                job.cancel()
+                listOf(false)
             }
+            for (useMinimalThinking in thinkingOptions) {
+                if (!isStillValid()) return ""
+                val acc = StringBuilder()
+                val firstTokenSignal = CompletableDeferred<Boolean>()
+                val timedOut = AtomicBoolean(false)
+                val errRef = AtomicReference<Throwable?>(null)
 
-            val err = errRef.get()
-            if (err != null) {
-                lastError = err
-                if (err is MissingGeminiApiKeyException ||
-                    (err is GeminiApiHttpException && (err.httpCode == 401 || err.httpCode == 403))
-                ) {
-                    throw err
+                val job = scope.launch {
+                    try {
+                        GoogleGeminiDirectClient.streamGenerateContent(
+                            apiKey = apiKey,
+                            model = model,
+                            contents = contents,
+                            systemInstruction = systemPrompt,
+                            enableGoogleSearch = enableGoogleSearch,
+                            temperature = if (enableGoogleSearch) 0.35f else 0.25f,
+                            maxOutputTokens = maxOutputTokens,
+                            minimizeThinking = useMinimalThinking
+                        ) { chunk ->
+                            if (timedOut.get() || !isStillValid()) {
+                                throw CancellationException("TURN_CANCELLED")
+                            }
+                            if (chunk.text.isNotEmpty()) {
+                                firstTokenSignal.complete(true)
+                                acc.append(chunk.text)
+                                onPartial(acc.toString())
+                            }
+                        }
+                        firstTokenSignal.complete(acc.isNotEmpty())
+                    } catch (ce: CancellationException) {
+                        firstTokenSignal.complete(false)
+                    } catch (t: Throwable) {
+                        errRef.compareAndSet(null, t)
+                        firstTokenSignal.complete(false)
+                    }
                 }
-                if (err is GeminiApiHttpException && (err.httpCode == 404 || err.httpCode == 400)) {
-                    unavailableModels.add(model)
+
+                val gotFirst = withTimeoutOrNull(FIRST_TOKEN_TIMEOUT_MS) { firstTokenSignal.await() }
+                if (gotFirst == true) {
+                    withTimeoutOrNull(10_000L) { job.join() }
+                    val text = acc.toString().trim()
+                    if (text.isNotBlank()) {
+                        preferredWorkingModel = model
+                        return text
+                    }
+                } else {
+                    timedOut.set(true)
+                    errRef.compareAndSet(
+                        null,
+                        java.net.SocketTimeoutException("Délai réseau dépassé sur $model (${FIRST_TOKEN_TIMEOUT_MS}ms)")
+                    )
+                    job.cancel()
                 }
+
+                val err = errRef.get()
+                if (err != null) {
+                    lastError = err
+                    if (err is MissingGeminiApiKeyException ||
+                        (err is GeminiApiHttpException && (err.httpCode == 401 || err.httpCode == 403))
+                    ) {
+                        throw err
+                    }
+                    if (err is GeminiApiHttpException && err.httpCode == 400 && useMinimalThinking) {
+                        continue // Retenter le même modèle sans thinkingConfig avant de passer au suivant
+                    }
+                    if (err is GeminiApiHttpException && (err.httpCode == 404 || err.httpCode == 400)) {
+                        unavailableModels.add(model)
+                    }
+                }
+                break
             }
         }
         if (lastError != null) throw lastError
         return ""
     }
 
-    private fun speakSaraReply(
+    private fun speakReply(
         gen: Long,
         question: String,
         reply: String,
+        videoModeActive: Boolean,
         isStillValid: () -> Boolean
     ) {
         if (!isStillValid()) return
-        val routeToSimli = simliManager.isStreamingAudioReady()
+        val routeToSimli = videoModeActive && simliManager.isStreamingAudioReady()
+        val voiceName = if (videoModeActive) "Aoede" else "Puck"
         _callState.value = VoiceCallState.SAM_SPEAKING
 
         ttsManager.speakWithCallback(
             text = reply,
             language = "Français",
-            voiceNameOverride = "Aoede",
+            voiceNameOverride = voiceName,
             onExternalPcm24kChunk = if (routeToSimli) {
                 { pcm24k -> simliManager.sendGeminiPcm24k(pcm24k) }
             } else {

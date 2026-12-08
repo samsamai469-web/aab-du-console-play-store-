@@ -64,13 +64,30 @@ class GoogleGeminiLiveCallManager(
         private const val TAG = "GeminiLiveCall"
         private const val INPUT_SAMPLE_RATE = 16000
         private const val OUTPUT_SAMPLE_RATE = 24000
-        private const val LIVE_MODEL_PRIMARY = "gemini-2.5-flash-native-audio-preview-12-2025"
-        private const val LIVE_MODEL_FALLBACK = "gemini-3.1-flash-live-preview"
+        private const val LIVE_MODEL_PRIMARY = "gemini-3.8-live"
+        private const val LIVE_MODEL_SECONDARY = "gemini-3.1-flash-live-preview"
+        private const val LIVE_MODEL_LEGACY_FALLBACK = "gemini-2.5-flash-native-audio-preview-12-2025"
         private const val LIVE_VOICE_MALE = "Puck"
         private const val LIVE_VOICE_FEMALE_SARA = "Aoede"
 
         @Volatile
         private var preferredWorkingLiveModel: String? = null
+
+        internal fun shouldGuardExternalAvatarEcho(
+            isVideoMode: Boolean,
+            isExternalAvatarActive: Boolean,
+            isExternalAvatarSpeaking: Boolean,
+            nowMs: Long,
+            playbackFinishTimeMs: Long,
+            lastAiServerActivityMs: Long
+        ): Boolean {
+            if (!isVideoMode || !isExternalAvatarActive || !isExternalAvatarSpeaking) return false
+            if (playbackFinishTimeMs > 0L) {
+                return nowMs < (playbackFinishTimeMs + 900L)
+            }
+            // Sécurité absolue : ne jamais bloquer le micro indéfiniment si Simli manque SILENT/ENDFRAME
+            return lastAiServerActivityMs > 0L && (nowMs - lastAiServerActivityMs) < 2_500L
+        }
 
         private const val SAM_AI_LIVE_INSTRUCTIONS = """
 LANGUE OBLIGATOIRE ET EXCLUSIVE : FRANÇAIS UNIQUEMENT.
@@ -155,7 +172,10 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
     @Volatile
     private var lastVoiceOrAiActivityAtMs: Long = 0L
 
-    private val postPlaybackEchoGuardMs = 240L
+    @Volatile
+    private var liveReconnectAttempts: Int = 0
+
+    private val postPlaybackEchoGuardMs = 220L
 
     private val _callState = MutableStateFlow(VoiceCallState.CONNECTING)
     val callState: StateFlow<VoiceCallState> = _callState.asStateFlow()
@@ -195,9 +215,11 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         isPlaybackWorkerWriting.set(false)
         isPlaybackManuallyCancelled.set(false)
         cancelledAtMs = 0L
+        liveReconnectAttempts = 0
         pcmPlaybackQueue.clear()
         sessionReadyAtMs = 0L
         playbackFinishTimeMs = 0L
+        lastAiServerActivityMs = 0L
         currentUserTranscriptBuilder.clear()
         currentAiTranscriptBuilder.clear()
 
@@ -295,73 +317,74 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         val modelsToTry = listOfNotNull(
             preferredWorkingLiveModel,
             LIVE_MODEL_PRIMARY,
-            LIVE_MODEL_FALLBACK
+            LIVE_MODEL_SECONDARY,
+            LIVE_MODEL_LEGACY_FALLBACK
         ).distinct()
-        val voiceCandidates = if (isVideoMode.get()) {
-            listOf(LIVE_VOICE_FEMALE_SARA)
-        } else {
-            listOf(LIVE_VOICE_MALE)
-        }
+        val voiceCandidate = if (isVideoMode.get()) LIVE_VOICE_FEMALE_SARA else LIVE_VOICE_MALE
         var lastError: Throwable? = null
         val connectStartMs = System.currentTimeMillis()
-        val totalConnectBudgetMs = 14_000L
+        val totalConnectBudgetMs = 15_000L
 
         for ((modelIdx, modelName) in modelsToTry.withIndex()) {
             if (!isActiveCall.get()) return false
-            val searchOptions = if (modelIdx == 0) listOf(true, false) else listOf(false)
+            val isLegacy25 = modelName.contains("2.5", ignoreCase = true)
+            val searchOptions = if (isLegacy25) listOf(false) else listOf(true, false)
             for (useSearchTool in searchOptions) {
-                for (voiceCandidate in voiceCandidates) {
-                    if (!isActiveCall.get()) return false
-                    val remainingBudgetMs = totalConnectBudgetMs - (System.currentTimeMillis() - connectStartMs)
-                    if (remainingBudgetMs < 2_000L) break
-                    val attemptTimeoutMs = if (modelIdx == 0 && useSearchTool) {
-                        minOf(5_000L, remainingBudgetMs)
-                    } else {
-                        minOf(4_000L, remainingBudgetMs)
+                if (!isActiveCall.get()) return false
+                val remainingBudgetMs = totalConnectBudgetMs - (System.currentTimeMillis() - connectStartMs)
+                if (remainingBudgetMs < 2_000L) break
+                val attemptTimeoutMs = if (modelIdx == 0) {
+                    minOf(5_200L, remainingBudgetMs)
+                } else {
+                    minOf(4_000L, remainingBudgetMs)
+                }
+                try {
+                    Log.d(TAG, "Connexion Google Gemini Live direct avec $modelName (voice=$voiceCandidate, search=$useSearchTool, timeout=${attemptTimeoutMs}ms)...")
+                    val session = GoogleGeminiDirectClient.connectLiveSession(
+                        apiKey = apiKey,
+                        model = modelName,
+                        systemInstruction = systemInstructionText,
+                        voiceName = voiceCandidate,
+                        enableGoogleSearch = useSearchTool,
+                        setupTimeoutMs = attemptTimeoutMs
+                    )
+                    if (!isActiveCall.get()) {
+                        try { session.close() } catch (_: Throwable) {}
+                        return false
                     }
-                    try {
-                        Log.d(TAG, "Connexion Google Gemini Live direct avec $modelName (voice=$voiceCandidate, search=$useSearchTool, timeout=${attemptTimeoutMs}ms)...")
-                        val session = GoogleGeminiDirectClient.connectLiveSession(
-                            apiKey = apiKey,
-                            model = modelName,
-                            systemInstruction = systemInstructionText,
-                            voiceName = voiceCandidate,
-                            enableGoogleSearch = useSearchTool,
-                            setupTimeoutMs = attemptTimeoutMs
-                        )
-                        if (!isActiveCall.get()) {
-                            try { session.close() } catch (_: Throwable) {}
-                            return false
-                        }
-                        preferredWorkingLiveModel = modelName
-                        liveSession = session
-                        sessionReadyAtMs = System.currentTimeMillis()
-                        lastVoiceOrAiActivityAtMs = sessionReadyAtMs
-                        isSessionReady.set(true)
-                        _lastConnectionIsFatal.value = false
-                        _lastConnectionError.value = null
-                        _callState.value = VoiceCallState.USER_SPEAKING
-                        Log.d(TAG, "Google Gemini Live direct connecté ($modelName, voice=$voiceCandidate, search=$useSearchTool)")
+                    preferredWorkingLiveModel = modelName
+                    liveSession = session
+                    sessionReadyAtMs = System.currentTimeMillis()
+                    lastVoiceOrAiActivityAtMs = sessionReadyAtMs
+                    isSessionReady.set(true)
+                    _lastConnectionIsFatal.value = false
+                    _lastConnectionError.value = null
+                    _callState.value = VoiceCallState.USER_SPEAKING
+                    Log.d(TAG, "Google Gemini Live direct connecté ($modelName, voice=$voiceCandidate, search=$useSearchTool)")
 
-                        startReceivingLoop(session)
-                        startMicrophoneStreaming(session)
-                        return true
-                    } catch (tce: TimeoutCancellationException) {
-                        lastError = tce
-                        Log.w(TAG, "Timeout connexion Live sur $modelName (voice=$voiceCandidate, search=$useSearchTool, ${attemptTimeoutMs}ms)")
-                        break // Ne pas retenter la même recherche sur timeout réseau
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Throwable) {
-                        lastError = e
-                        Log.w(TAG, "Échec connexion Live sur $modelName (voice=$voiceCandidate, search=$useSearchTool): ${e.message}", e)
-                        if (e is MissingGeminiApiKeyException ||
-                            (e is GeminiApiHttpException && (e.httpCode == 401 || e.httpCode == 403))
-                        ) {
-                            _lastConnectionIsFatal.value = true
-                            _lastConnectionError.value = GeminiErrorHandler.parse(e, "Appel vocal en direct").userFriendlyMessage
-                            return false
-                        }
+                    startReceivingLoop(session)
+                    startMicrophoneStreaming(session)
+                    return true
+                } catch (tce: TimeoutCancellationException) {
+                    lastError = tce
+                    Log.w(TAG, "Timeout connexion Live sur $modelName (search=$useSearchTool, ${attemptTimeoutMs}ms)")
+                    break
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    lastError = e
+                    Log.w(TAG, "Échec connexion Live sur $modelName (search=$useSearchTool): ${e.message}")
+                    if (e is MissingGeminiApiKeyException ||
+                        (e is GeminiApiHttpException && (e.httpCode == 401 || e.httpCode == 403))
+                    ) {
+                        _lastConnectionIsFatal.value = true
+                        _lastConnectionError.value = GeminiErrorHandler.parse(e, "Appel vocal en direct").userFriendlyMessage
+                        return false
+                    }
+                    val isModelMissing = e is GeminiApiHttpException && e.httpCode == 404
+                    val msgLower = (e.message ?: "").lowercase(Locale.ROOT)
+                    if (isModelMissing || (!msgLower.contains("tool") && !msgLower.contains("search"))) {
+                        break // Passer immédiatement au modèle suivant sans retenter le même modèle
                     }
                 }
             }
@@ -377,21 +400,69 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
     private fun startReceivingLoop(session: DirectGeminiLiveSession) {
         receiveJob?.cancel()
         receiveJob = scope.launch(Dispatchers.IO) {
+            var disconnectError: Throwable? = null
             try {
                 session.receive().collect { event ->
                     if (!isActiveCall.get()) return@collect
                     if (event.error != null) {
                         throw event.error
                     }
+                    if ((System.currentTimeMillis() - sessionReadyAtMs) > 10_000L) {
+                        liveReconnectAttempts = 0
+                    }
                     handleLiveServerContent(event)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Throwable) {
+                disconnectError = e
                 Log.e(TAG, "Flux LiveSession interrompu : ${e.message}", e)
-                if (isActiveCall.get()) {
-                    notifyFallback("Connexion vocale en direct interrompue")
+            }
+
+            if (!isActiveCall.get() || liveSession !== session) return@launch
+
+            isSessionReady.set(false)
+            isResponseInProgress.set(false)
+            acceptingAiAudio.set(false)
+            thinkingWatchdogJob?.cancel()
+            aiResponseWatchdogJob?.cancel()
+            recordingJob?.cancel()
+            recordingJob = null
+            stopAndFlushPlayback()
+            try { onInterruptExternalAvatar() } catch (_: Throwable) {}
+            isPlaybackManuallyCancelled.set(false)
+            cancelledAtMs = 0L
+            currentUserTranscriptBuilder.clear()
+            currentAiTranscriptBuilder.clear()
+            _userTranscript.value = ""
+            _aiTranscript.value = ""
+            _soundLevel.value = 0f
+            try { session.close() } catch (_: Throwable) {}
+            if (liveSession === session) {
+                liveSession = null
+            }
+
+            val isAuthError = disconnectError is MissingGeminiApiKeyException ||
+                (disconnectError is GeminiApiHttpException && (disconnectError.httpCode == 401 || disconnectError.httpCode == 403))
+
+            if (!isAuthError && liveReconnectAttempts < 2 && ApiKeyManager.hasActiveInternetConnection()) {
+                liveReconnectAttempts++
+                Log.w(TAG, "Reconnexion transparente Gemini Live (tentative $liveReconnectAttempts/2)...")
+                _callState.value = VoiceCallState.CONNECTING
+                delay(350L)
+                if (!isActiveCall.get()) return@launch
+                val liveHeadlines = LiveNewsFeedService.getInstantCachedSummary()
+                val reconnected = connectLiveSession(liveHeadlines)
+                if (reconnected) {
+                    return@launch
                 }
+            }
+
+            if (isActiveCall.get()) {
+                val reason = _lastConnectionError.value
+                    ?: disconnectError?.message
+                    ?: "Connexion vocale en direct interrompue"
+                notifyFallback(reason)
             }
         }
     }
@@ -553,10 +624,16 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
     }
 
     private fun isExternalAvatarEchoGuardActive(now: Long): Boolean {
-        if (!isVideoMode.get() || !isExternalAvatarAudioActive()) return false
         val speaking = try { isExternalAvatarSpeaking() } catch (_: Throwable) { false }
-        if (!speaking) return false
-        return playbackFinishTimeMs == 0L || now < (playbackFinishTimeMs + 1_200L)
+        val active = try { isExternalAvatarAudioActive() } catch (_: Throwable) { false }
+        return shouldGuardExternalAvatarEcho(
+            isVideoMode = isVideoMode.get(),
+            isExternalAvatarActive = active,
+            isExternalAvatarSpeaking = speaking,
+            nowMs = now,
+            playbackFinishTimeMs = playbackFinishTimeMs,
+            lastAiServerActivityMs = lastAiServerActivityMs
+        )
     }
 
     private fun isAiSpeakingOrEchoGuardActive(now: Long = System.currentTimeMillis()): Boolean {
@@ -671,43 +748,56 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
             }
 
             val frameBuffer = ByteArray(640)
+            val batchBuffer = ByteArray(1280) // Paquets de 40 ms (25 msg/s) pour une capture continue fluide sans congestion WebSocket
+            var batchOffset = 0
             var initialFramesSkipped = 0
             var wasAiSpeakingOrGuarded = false
+            var wasMutedState = isMuted.get()
             var postAiFlushFramesRemaining = 0
-            var ambientFloor = 24.0
+            var ambientFloor = 18.0
             var voiceHoldFrames = 0
-            var speechFramesInTurn = 0
-            var sentAnyAudioInTurn = false
-            var consecutiveSendFailures = 0
             var consecutiveZeroOrErrFrames = 0
-            val preRollQueue = ArrayDeque<ByteArray>(12)
 
-            while (isActive && isActiveCall.get()) {
-                val readBytes = recorder.read(frameBuffer, 0, frameBuffer.size)
-                if (readBytes <= 0) {
-                    consecutiveZeroOrErrFrames++
-                    if (consecutiveZeroOrErrFrames > 50) {
-                        Log.w(TAG, "AudioRecord lecture silencieuse/erreur ($readBytes), bascule fallback")
-                        notifyFallback("Flux microphone interrompu")
-                        break
+            try {
+                while (isActive && isActiveCall.get() && liveSession === session && session.isOpen()) {
+                    val readBytes = recorder.read(frameBuffer, 0, frameBuffer.size)
+                    if (readBytes <= 0) {
+                        consecutiveZeroOrErrFrames++
+                        if (consecutiveZeroOrErrFrames > 55) {
+                            Log.w(TAG, "AudioRecord lecture silencieuse/erreur ($readBytes), bascule fallback")
+                            notifyFallback("Flux microphone interrompu")
+                            break
+                        }
+                        delay(10L)
+                        continue
                     }
-                    delay(10L)
-                    continue
-                }
-                consecutiveZeroOrErrFrames = 0
-                if (readBytes > 0) {
+                    consecutiveZeroOrErrFrames = 0
+
                     if (initialFramesSkipped < 3) {
                         initialFramesSkipped++
                         _soundLevel.value = 0f
                         continue
                     }
 
-                    if (isMuted.get() || !isSessionReady.get()) {
-                        _soundLevel.value = 0f
+                    val mutedNow = isMuted.get()
+                    if (mutedNow) {
+                        if (!wasMutedState && batchOffset > 0 && isSessionReady.get()) {
+                            try {
+                                session.sendAudioRealtime(batchBuffer.copyOfRange(0, batchOffset), "audio/pcm;rate=$INPUT_SAMPLE_RATE")
+                                session.sendAudioStreamEnd()
+                            } catch (_: Throwable) {}
+                        }
+                        wasMutedState = true
+                        batchOffset = 0
                         voiceHoldFrames = 0
-                        speechFramesInTurn = 0
-                        sentAnyAudioInTurn = false
-                        preRollQueue.clear()
+                        _soundLevel.value = 0f
+                        continue
+                    }
+                    wasMutedState = false
+
+                    if (!isSessionReady.get()) {
+                        batchOffset = 0
+                        _soundLevel.value = 0f
                         continue
                     }
 
@@ -722,20 +812,16 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                         if (!isPlaybackWorkerWriting.get() && pcmPlaybackQueue.isEmpty() && _callState.value != VoiceCallState.SAM_SPEAKING) {
                             _soundLevel.value = 0f
                         }
+                        batchOffset = 0
                         voiceHoldFrames = 0
-                        speechFramesInTurn = 0
-                        sentAnyAudioInTurn = false
-                        preRollQueue.clear()
                         wasAiSpeakingOrGuarded = true
                         continue
                     } else if (wasAiSpeakingOrGuarded) {
                         wasAiSpeakingOrGuarded = false
                         postAiFlushFramesRemaining = 3
-                        _soundLevel.value = 0f
+                        batchOffset = 0
                         voiceHoldFrames = 0
-                        speechFramesInTurn = 0
-                        sentAnyAudioInTurn = false
-                        preRollQueue.clear()
+                        _soundLevel.value = 0f
                         continue
                     }
 
@@ -747,39 +833,62 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
 
                     var rawSumSquares = 0.0
                     val sampleCount = readBytes / 2
-                    val processedBuffer = ByteArray(readBytes)
                     var j = 0
+                    var sendFailed = false
                     while (j + 1 < readBytes) {
                         val low = frameBuffer[j].toInt() and 0xFF
                         val high = frameBuffer[j + 1].toInt()
                         val rawSample = (high shl 8) or low
                         rawSumSquares += (rawSample * rawSample).toDouble()
 
+                        // Légère amplification linéaire sans saturation pour capter les voix douces et toutes les consonnes
                         val boosted = (rawSample * 5) / 4
                         val outSample = when {
-                            boosted > 26000 -> (26000 + (boosted - 26000) / 3).coerceAtMost(Short.MAX_VALUE.toInt())
-                            boosted < -26000 -> (-26000 + (boosted + 26000) / 3).coerceAtLeast(Short.MIN_VALUE.toInt())
+                            boosted > 28000 -> (28000 + (boosted - 28000) / 3).coerceAtMost(Short.MAX_VALUE.toInt())
+                            boosted < -28000 -> (-28000 + (boosted + 28000) / 3).coerceAtLeast(Short.MIN_VALUE.toInt())
                             else -> boosted
                         }
-                        processedBuffer[j] = (outSample and 0xFF).toByte()
-                        processedBuffer[j + 1] = ((outSample shr 8) and 0xFF).toByte()
+                        batchBuffer[batchOffset] = (outSample and 0xFF).toByte()
+                        batchBuffer[batchOffset + 1] = ((outSample shr 8) and 0xFF).toByte()
+                        batchOffset += 2
                         j += 2
+
+                        if (batchOffset >= batchBuffer.size) {
+                            val packet = batchBuffer.copyOfRange(0, batchOffset)
+                            batchOffset = 0
+                            try {
+                                val ok = session.sendAudioRealtime(
+                                    pcmBytes = packet,
+                                    mimeType = "audio/pcm;rate=$INPUT_SAMPLE_RATE"
+                                )
+                                if (!ok) {
+                                    Log.w(TAG, "WebSocket audio send échoué -> fermeture session pour reconnexion")
+                                    sendFailed = true
+                                    break
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Throwable) {
+                                Log.w(TAG, "Envoi audio Live échoué : ${e.message}")
+                            }
+                        }
+                    }
+                    if (sendFailed) {
+                        if (isActiveCall.get() && liveSession === session) {
+                            try { session.close() } catch (_: Throwable) {}
+                        }
+                        break
                     }
 
                     val rawRms = if (sampleCount > 0) sqrt(rawSumSquares / sampleCount) else 0.0
-                    if (voiceHoldFrames == 0 && rawRms in 1.0..95.0) {
-                        ambientFloor = ((ambientFloor * 0.92) + (rawRms * 0.08)).coerceIn(18.0, 105.0)
+                    if (voiceHoldFrames == 0 && rawRms in 1.0..55.0) {
+                        ambientFloor = ((ambientFloor * 0.92) + (rawRms * 0.08)).coerceIn(12.0, 52.0)
                     }
-                    val inVideoCall = isVideoMode.get()
-                    val minGate = if (inVideoCall) 24.0 else 36.0
-                    val gateMultiplier = if (inVideoCall) 1.20 else 1.32
-                    val maxGate = if (inVideoCall) 88.0 else 120.0
-                    val vocalGate = maxOf(minGate, ambientFloor * gateMultiplier).coerceAtMost(maxGate)
+                    val vocalGate = maxOf(18.0, ambientFloor * 1.15).coerceAtMost(62.0)
                     val isVoiceFrame = rawRms >= vocalGate
                     if (isVoiceFrame) {
                         lastVoiceOrAiActivityAtMs = now
-                        voiceHoldFrames = if (inVideoCall) 28 else 26 // ~520-560 ms pour déclencher la réponse rapidement sans couper les mots
-                        speechFramesInTurn++
+                        voiceHoldFrames = 22
                         if (_callState.value == VoiceCallState.THINKING) {
                             thinkingWatchdogJob?.cancel()
                             _callState.value = VoiceCallState.USER_SPEAKING
@@ -788,71 +897,27 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                         voiceHoldFrames--
                     }
 
-                    val visualGate = maxOf(16.0, ambientFloor * 1.05)
-                    val normalizedLevel = if (rawRms >= visualGate || isVoiceFrame || voiceHoldFrames > 0) {
-                        val linear = ((rawRms - ambientFloor * 0.70).coerceAtLeast(0.0) / 1100.0).coerceIn(0.0, 1.0)
+                    val visualGate = maxOf(14.0, ambientFloor * 1.05)
+                    _soundLevel.value = if (rawRms >= visualGate || isVoiceFrame || voiceHoldFrames > 0) {
+                        val linear = ((rawRms - ambientFloor * 0.70).coerceAtLeast(0.0) / 1000.0).coerceIn(0.0, 1.0)
                         sqrt(linear).toFloat().coerceIn(0f, 1f)
                     } else {
                         0f
                     }
-                    _soundLevel.value = normalizedLevel
-
-                    if (isVoiceFrame || voiceHoldFrames > 0) {
-                        try {
-                            if (!sentAnyAudioInTurn && preRollQueue.isNotEmpty()) {
-                                while (preRollQueue.isNotEmpty()) {
-                                    val preFrame = preRollQueue.removeFirst()
-                                    val okPre = session.sendAudioRealtime(
-                                        pcmBytes = preFrame,
-                                        mimeType = "audio/pcm;rate=$INPUT_SAMPLE_RATE"
-                                    )
-                                    if (!okPre) consecutiveSendFailures++ else consecutiveSendFailures = 0
-                                }
-                            }
-                            val ok = session.sendAudioRealtime(
-                                pcmBytes = processedBuffer,
-                                mimeType = "audio/pcm;rate=$INPUT_SAMPLE_RATE"
-                            )
-                            sentAnyAudioInTurn = true
-                            if (!ok) {
-                                consecutiveSendFailures++
-                                if (consecutiveSendFailures >= 8) {
-                                    Log.w(TAG, "WebSocket audio send échoué 8x -> bascule fallback")
-                                    notifyFallback("Connexion vocale Live instable")
-                                    break
-                                }
-                            } else {
-                                consecutiveSendFailures = 0
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (e: Throwable) {
-                            Log.w(TAG, "Envoi audio Live échoué : ${e.message}")
+                }
+            } finally {
+                if (audioRecord === recorder) {
+                    try { echoCanceler?.release() } catch (_: Throwable) {}
+                    echoCanceler = null
+                    try { noiseSuppressor?.release() } catch (_: Throwable) {}
+                    noiseSuppressor = null
+                    try {
+                        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                            recorder.stop()
                         }
-                    } else {
-                        if (preRollQueue.size >= 12) {
-                            preRollQueue.removeFirst()
-                        }
-                        preRollQueue.addLast(processedBuffer)
-
-                        if (sentAnyAudioInTurn) {
-                            if (speechFramesInTurn >= 6) {
-                                try {
-                                    session.sendAudioStreamEnd()
-                                    if (!isResponseInProgress.get() && _callState.value == VoiceCallState.USER_SPEAKING) {
-                                        _callState.value = VoiceCallState.THINKING
-                                        startThinkingWatchdog()
-                                    }
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (e: Throwable) {
-                                    Log.w(TAG, "Envoi audioStreamEnd échoué : ${e.message}")
-                                }
-                            }
-                            sentAnyAudioInTurn = false
-                            speechFramesInTurn = 0
-                        }
-                    }
+                    } catch (_: Throwable) {}
+                    try { recorder.release() } catch (_: Throwable) {}
+                    audioRecord = null
                 }
             }
         }
