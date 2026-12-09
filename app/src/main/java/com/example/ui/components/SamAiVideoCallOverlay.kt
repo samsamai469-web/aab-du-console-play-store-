@@ -8,11 +8,18 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import android.view.TextureView
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -21,6 +28,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.TorchState
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -28,13 +36,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -104,7 +106,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -221,6 +222,19 @@ internal fun computeWhatsAppPipSizeDp(maxWidthDp: Float, maxHeightDp: Float): Pa
     return pipW to pipH
 }
 
+internal fun selectPreferredVideoFpsRange(availableRanges: List<Pair<Int, Int>>): Pair<Int, Int>? {
+    if (availableRanges.isEmpty()) return null
+    val valid = availableRanges.filter { (low, high) -> low > 0 && high >= low }
+    if (valid.isEmpty()) return null
+    return valid
+        .filter { (low, high) -> high in 28..35 && low in 15..24 }
+        .maxWithOrNull(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+        ?: valid.firstOrNull { (low, high) -> high in 28..35 && low == high }
+        ?: valid.filter { (_, high) -> high in 28..35 }
+            .maxWithOrNull(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+        ?: valid.maxWithOrNull(compareBy<Pair<Int, Int>> { it.second }.thenBy { it.first })
+}
+
 internal fun inferAvatarGesture(
     callState: VoiceCallState,
     aiTranscript: String,
@@ -292,7 +306,7 @@ internal fun inferAvatarGesture(
 fun SamAiVideoCallFullScreenOverlay(
     callState: VoiceCallState,
     isMicMuted: Boolean,
-    activeSoundLevel: Float,
+    activeSoundLevelProvider: () -> Float,
     hasCameraPermission: Boolean,
     userTranscript: String = "",
     aiTranscript: String = "",
@@ -335,7 +349,7 @@ fun SamAiVideoCallFullScreenOverlay(
     // Détection d'inactivité pour que Sam AI fasse une sieste naturelle après un silence prolongé
     var lastActivityMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isRestingNap by remember { mutableStateOf(false) }
-    val currentSoundLevel by rememberUpdatedState(activeSoundLevel)
+    val currentSoundLevelProvider by rememberUpdatedState(activeSoundLevelProvider)
     val currentCallState by rememberUpdatedState(callState)
     val currentUserTranscript by rememberUpdatedState(userTranscript)
     val currentAiTranscript by rememberUpdatedState(aiTranscript)
@@ -357,7 +371,8 @@ fun SamAiVideoCallFullScreenOverlay(
     LaunchedEffect(Unit) {
         while (true) {
             delay(500L)
-            if (currentSoundLevel > 0.045f) {
+            val soundLevel = currentSoundLevelProvider()
+            if (soundLevel > 0.045f) {
                 lastActivityMs = System.currentTimeMillis()
                 if (isRestingNap) {
                     isRestingNap = false
@@ -365,7 +380,7 @@ fun SamAiVideoCallFullScreenOverlay(
             }
             val elapsed = System.currentTimeMillis() - lastActivityMs
             val canRest = currentCallState == VoiceCallState.USER_SPEAKING &&
-                currentSoundLevel <= 0.04f &&
+                soundLevel <= 0.04f &&
                 currentUserTranscript.isBlank() &&
                 currentAiTranscript.isBlank()
             isRestingNap = canRest && elapsed >= INACTIVITY_REST_TIMEOUT_MS
@@ -559,7 +574,7 @@ fun SamAiVideoCallFullScreenOverlay(
                         SamAiVideoAvatarPane(
                             gesture = currentGesture,
                             callState = callState,
-                            activeSoundLevel = activeSoundLevel,
+                            activeSoundLevelProvider = activeSoundLevelProvider,
                             aiTranscript = aiTranscript,
                             simliState = simliState,
                             simliVideoTrack = simliVideoTrack,
@@ -907,7 +922,7 @@ fun SamAiVideoCallFullScreenOverlay(
 fun SamAiVideoAvatarPane(
     gesture: AvatarGesture,
     callState: VoiceCallState,
-    activeSoundLevel: Float,
+    activeSoundLevelProvider: () -> Float,
     aiTranscript: String,
     simliState: SimliAvatarState = SimliAvatarState.IDLE,
     simliVideoTrack: VideoTrack? = null,
@@ -946,17 +961,15 @@ fun SamAiVideoAvatarPane(
         hasValidSnapshot = hasValidSnapshot
     )
 
-    // Rafraîchit périodiquement la capture valide pendant que la vidéo est active,
-    // afin d'avoir toujours un visage net prêt avant toute micro-reconnexion.
+    // Capture unique d'amorçage (sans boucle périodique) pour éviter tout blocage GPU/CPU sur le thread UI
     LaunchedEffect(hasLiveSimliVideo, activeRendererView) {
-        if (!hasLiveSimliVideo) return@LaunchedEffect
+        if (!hasLiveSimliVideo || lastGoodAvatarBitmap != null) return@LaunchedEffect
         val view = activeRendererView ?: return@LaunchedEffect
-        delay(180L)
-        while (true) {
+        delay(600L)
+        if (lastGoodAvatarBitmap == null) {
             view.captureSnapshotSafe()?.let { snap ->
                 lastGoodAvatarBitmap = snap
             }
-            delay(2_500L)
         }
     }
 
@@ -1058,9 +1071,7 @@ fun SamAiVideoAvatarPane(
                     ) {
                         SaraWaitingAvatarPlaceholder(
                             simliState = simliState,
-                            isSpeaking = isSpeaking,
-                            isResting = gesture == AvatarGesture.RESTING_NAP,
-                            activeSoundLevel = activeSoundLevel
+                            isSpeaking = isSpeaking
                         )
                     }
                 }
@@ -1170,7 +1181,7 @@ fun SamAiVideoAvatarPane(
                     }
 
                     if (isSpeaking) {
-                        SaraSpeakingWaveBars(activeSoundLevel = activeSoundLevel)
+                        SaraSpeakingWaveBars(activeSoundLevelProvider = activeSoundLevelProvider)
                     }
                 }
             } else {
@@ -1213,31 +1224,8 @@ fun SamAiVideoAvatarPane(
 @Composable
 private fun SaraWaitingAvatarPlaceholder(
     simliState: SimliAvatarState,
-    isSpeaking: Boolean,
-    isResting: Boolean,
-    activeSoundLevel: Float
+    isSpeaking: Boolean
 ) {
-    val targetLevel = if (isSpeaking) activeSoundLevel.coerceIn(0f, 1f) else 0f
-    val smoothedLevel by animateFloatAsState(
-        targetValue = targetLevel,
-        animationSpec = if (targetLevel > 0.02f) {
-            spring(dampingRatio = 0.68f, stiffness = 560f)
-        } else {
-            spring(dampingRatio = 0.90f, stiffness = 120f)
-        },
-        label = "saraWaitSoundLevel"
-    )
-    val infiniteTransition = rememberInfiniteTransition(label = "samAvatarBreath")
-    val breathPhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 6.283185f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isResting) 5400 else 3600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "breathPhase"
-    )
-    val breathScale = 1.0f + sin(breathPhase) * 0.03f + (if (isSpeaking) smoothedLevel * 0.14f else 0f)
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompact = maxHeight < 170.dp
         Column(
@@ -1251,11 +1239,6 @@ private fun SaraWaitingAvatarPlaceholder(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(if (isCompact) 44.dp else 92.dp)
-                    .graphicsLayer {
-                        val s = breathScale.coerceIn(0.95f, 1.22f)
-                        scaleX = s
-                        scaleY = s
-                    }
                     .clip(CircleShape)
                     .background(
                         Brush.radialGradient(
@@ -1312,21 +1295,19 @@ private fun SaraWaitingAvatarPlaceholder(
 }
 
 @Composable
-private fun SaraSpeakingWaveBars(activeSoundLevel: Float) {
-    val smoothedLevel by animateFloatAsState(
-        targetValue = activeSoundLevel.coerceIn(0f, 1f),
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 560f),
-        label = "saraWaveLevel"
-    )
+private fun SaraSpeakingWaveBars(activeSoundLevelProvider: () -> Float) {
+    var smoothedLevel by remember { mutableFloatStateOf(0f) }
     var speechPhase by remember { mutableFloatStateOf(0f) }
-    val currentSmoothed by rememberUpdatedState(smoothedLevel)
+    val currentProvider by rememberUpdatedState(activeSoundLevelProvider)
     LaunchedEffect(Unit) {
         var lastFrameNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
                 val dt = if (lastFrameNanos == 0L) 0.016f else ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastFrameNanos = frameNanos
-                speechPhase = (speechPhase + dt * (4.8f + currentSmoothed * 6.0f)) % 6283.185f
+                val target = currentProvider().coerceIn(0f, 1f)
+                smoothedLevel += (target - smoothedLevel) * (dt * 14f).coerceIn(0f, 1f)
+                speechPhase = (speechPhase + dt * (4.8f + smoothedLevel * 6.0f)) % 6283.185f
             }
         }
     }
@@ -1490,7 +1471,7 @@ fun CameraXLivePreviewPane(
         }
     }
 
-    // Liaison CameraX fluide avec résolutions bornées et libération immédiate des buffers
+    // Liaison CameraX nette (1080p 16:9 aligné, autofocus continu vidéo, 30 fps)
     LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner) {
         if (!hasCameraPermission) {
             boundCamera = null
@@ -1501,29 +1482,69 @@ fun CameraXLivePreviewPane(
         val providerFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
         providerFuture.addListener(
-            {
+            @OptIn(ExperimentalCamera2Interop::class) {
                 try {
                     val cameraProvider = providerFuture.get()
+                    val requestedSelector = CameraSelector.Builder()
+                        .requireLensFacing(lensFacing)
+                        .build()
+                    val finalSelector = when {
+                        cameraProvider.hasCamera(requestedSelector) -> requestedSelector
+                        cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                        else -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
+
+                    val preferredFpsRange = try {
+                        val targetCameraInfo = finalSelector.filter(cameraProvider.availableCameraInfos).firstOrNull()
+                        val rawRanges = targetCameraInfo?.let {
+                            Camera2CameraInfo.from(it)
+                                .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                        }
+                        val bestPair = selectPreferredVideoFpsRange(
+                            rawRanges?.map { it.lower to it.upper }.orEmpty()
+                        )
+                        bestPair?.let { Range(it.first, it.second) }
+                    } catch (_: Throwable) {
+                        null
+                    }
+
                     val previewResolutionSelector = ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                         .setResolutionStrategy(
                             ResolutionStrategy(
-                                Size(720, 1280),
+                                Size(1080, 1920),
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                             )
                         )
                         .build()
 
                     val analysisResolutionSelector = ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                         .setResolutionStrategy(
                             ResolutionStrategy(
-                                Size(1280, 960),
+                                Size(540, 960),
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
                             )
                         )
                         .build()
 
-                    val preview = Preview.Builder()
+                    val previewBuilder = Preview.Builder()
                         .setResolutionSelector(previewResolutionSelector)
+                    try {
+                        val extender = Camera2Interop.Extender(previewBuilder)
+                        extender.setCaptureRequestOption(
+                            CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                        )
+                        preferredFpsRange?.let { fpsRange ->
+                            extender.setCaptureRequestOption(
+                                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                                fpsRange
+                            )
+                        }
+                    } catch (_: Throwable) {}
+
+                    val preview = previewBuilder
                         .build()
                         .also { it.surfaceProvider = previewView.surfaceProvider }
 
@@ -1554,15 +1575,6 @@ fun CameraXLivePreviewPane(
                         }
                     }
 
-                    val requestedSelector = CameraSelector.Builder()
-                        .requireLensFacing(lensFacing)
-                        .build()
-                    val finalSelector = when {
-                        cameraProvider.hasCamera(requestedSelector) -> requestedSelector
-                        cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
-                        else -> CameraSelector.DEFAULT_FRONT_CAMERA
-                    }
-
                     cameraProvider.unbindAll()
                     val camera = cameraProvider.bindToLifecycle(
                         lifecycleOwner,
@@ -1571,17 +1583,6 @@ fun CameraXLivePreviewPane(
                         imageAnalysis
                     )
                     boundCamera = camera
-                    // Autofocus continu centré au démarrage pour garder le texte net à la caméra
-                    try {
-                        val centerPoint = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(0.5f, 0.5f)
-                        val afAction = FocusMeteringAction.Builder(
-                            centerPoint,
-                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-                        )
-                            .setAutoCancelDuration(4, TimeUnit.SECONDS)
-                            .build()
-                        camera.cameraControl.startFocusAndMetering(afAction)
-                    } catch (_: Throwable) {}
                     val flashAvailable = camera.cameraInfo.hasFlashUnit()
                     currentOnFlashChanged(flashAvailable)
                     if (currentTorchEnabled && currentLensFacing == CameraSelector.LENS_FACING_BACK && flashAvailable) {
@@ -1888,6 +1889,9 @@ private class SimliTextureVideoView(
     @Volatile
     private var lastRebindAttemptAtMs = 0L
 
+    @Volatile
+    private var lastLayoutAspectRatio = 0f
+
     init {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1895,6 +1899,15 @@ private class SimliTextureVideoView(
         )
         surfaceTextureListener = this
         isOpaque = true
+    }
+
+    private fun updateLayoutAspectRatioIfChanged(w: Int, h: Int) {
+        if (!isEglInitialized || w <= 0 || h <= 0) return
+        val ratio = w.toFloat() / h.toFloat()
+        if (abs(ratio - lastLayoutAspectRatio) > 0.005f) {
+            lastLayoutAspectRatio = ratio
+            eglRenderer.setLayoutAspectRatio(ratio)
+        }
     }
 
     fun ensureInitialized(eglContext: EglBase.Context) {
@@ -1909,6 +1922,7 @@ private class SimliTextureVideoView(
             releaseRenderer()
         }
         try {
+            lastLayoutAspectRatio = 0f
             val renderer = eglRenderer
             renderer.init(eglContext, EglBase.CONFIG_RGBA, GlRectDrawer())
             renderer.setMirror(false)
@@ -1923,9 +1937,7 @@ private class SimliTextureVideoView(
             }
             isEglInitialized = true
             initializedContext = eglContext
-            if (width > 0 && height > 0) {
-                renderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
-            }
+            updateLayoutAspectRatioIfChanged(width, height)
             val currentSurface = surfaceTexture
             if (isAvailable && currentSurface != null && !hasEglSurface) {
                 createSurfaceSafely(currentSurface, width, height)
@@ -1946,9 +1958,7 @@ private class SimliTextureVideoView(
             hasEglSurface = true
             surfaceAttachedAtMs = System.currentTimeMillis()
             framesSinceSurfaceUpdate.set(0L)
-            if (w > 0 && h > 0) {
-                renderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
-            }
+            updateLayoutAspectRatioIfChanged(w, h)
         } catch (t: Throwable) {
             Log.w(VIDEO_CALL_TAG, "createEglSurface Simli : ${t.message}")
             hasEglSurface = false
@@ -1980,8 +1990,15 @@ private class SimliTextureVideoView(
     fun captureSnapshotSafe(): Bitmap? {
         if (!isAvailable || !hasDrawnFirstFrame.get() || width <= 16 || height <= 16) return null
         return try {
-            val targetW = width.coerceAtMost(540)
-            val targetH = ((height.toFloat() / width.toFloat()) * targetW).toInt().coerceIn(16, 540)
+            val targetW: Int
+            val targetH: Int
+            if (width >= height) {
+                targetW = width.coerceAtMost(540)
+                targetH = ((height.toFloat() / width.toFloat()) * targetW).toInt().coerceAtLeast(16)
+            } else {
+                targetH = height.coerceAtMost(720)
+                targetW = ((width.toFloat() / height.toFloat()) * targetH).toInt().coerceAtLeast(16)
+            }
             val bmp = getBitmap(targetW, targetH) ?: return null
             if (!isBitmapVisuallyNonBlack(bmp)) {
                 bmp.recycle()
@@ -2020,9 +2037,7 @@ private class SimliTextureVideoView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (isEglInitialized && w > 0 && h > 0) {
-            eglRenderer.setLayoutAspectRatio(w.toFloat() / h.toFloat())
-        }
+        updateLayoutAspectRatioIfChanged(w, h)
     }
 
     override fun onFrame(frame: VideoFrame) {
@@ -2060,9 +2075,7 @@ private class SimliTextureVideoView(
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-        if (isEglInitialized && width > 0 && height > 0) {
-            eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
-        }
+        updateLayoutAspectRatioIfChanged(width, height)
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {

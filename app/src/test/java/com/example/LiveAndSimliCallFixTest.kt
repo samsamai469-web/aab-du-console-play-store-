@@ -9,6 +9,7 @@ import com.example.ui.components.shouldKeepVideoVisualDuringTransition
 import com.example.util.GoogleGeminiLiveCallManager
 import com.example.util.SimliAvatarState
 import com.example.util.computeSimliReconnectDelayMs
+import com.example.util.enhanceOfferSdpForVideoSharpness
 import com.example.util.selectPreferredVideoCodecNames
 import com.example.util.selectPreferredVideoCodecs
 import com.example.util.shouldSendSimliSkip
@@ -330,5 +331,31 @@ class LiveAndSimliCallFixTest {
                 isExternalAvatarSpeaking = true
             )
         )
+    }
+
+    @Test
+    fun enhanceOfferSdpForVideoSharpness_addsBitrateAndBandwidthToVideoSectionOnly() {
+        val rawSdp = listOf(
+            "v=0",
+            "o=- 123 2 IN IP4 127.0.0.1",
+            "s=-",
+            "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+            "c=IN IP4 0.0.0.0",
+            "a=rtpmap:111 opus/48000/2",
+            "m=video 9 UDP/TLS/RTP/SAVPF 96 98",
+            "c=IN IP4 0.0.0.0",
+            "a=rtpmap:96 VP8/90000",
+            "a=rtpmap:98 VP9/90000",
+            "a=fmtp:98 profile-id=0"
+        ).joinToString("\r\n")
+
+        val enhanced = enhanceOfferSdpForVideoSharpness(rawSdp)
+        assertTrue(enhanced.contains("b=AS:2500\r\n"))
+        assertTrue(enhanced.contains("a=fmtp:96 x-google-min-bitrate=1000;x-google-start-bitrate=1800;x-google-max-bitrate=3500"))
+        assertTrue(enhanced.contains("a=fmtp:98 profile-id=0;x-google-min-bitrate=1000;x-google-start-bitrate=1800;x-google-max-bitrate=3500"))
+        // La section audio ne doit pas être modifiée
+        val audioSection = enhanced.substringBefore("m=video ")
+        assertFalse(audioSection.contains("b=AS:2500"))
+        assertFalse(audioSection.contains("x-google-start-bitrate"))
     }
 }

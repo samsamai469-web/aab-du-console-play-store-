@@ -144,7 +144,6 @@ fun SamAiGeminiAssistantModal(
     // Speech recognizer uniquement pour la dictée vocale du champ texte et le mode Mooré (jamais pendant un appel vocal/vidéo)
     val speechManager = remember { SpeechRecognitionManager(context) }
     val partialTranscript by speechManager.partialText.collectAsState()
-    val ttsSoundLevel by ttsManager.ttsSoundLevel.collectAsState()
 
     val simliManager = remember { com.example.util.SimliVideoAvatarManager(context) }
     val simliState by simliManager.state.collectAsState()
@@ -172,7 +171,6 @@ fun SamAiGeminiAssistantModal(
         )
     }
     val directVideoCallState by directVideoCallManager.callState.collectAsState()
-    val directVideoSoundLevel by directVideoCallManager.soundLevel.collectAsState()
     val directVideoUserTranscript by directVideoCallManager.userTranscript.collectAsState()
     val directVideoAiTranscript by directVideoCallManager.aiTranscript.collectAsState()
 
@@ -246,19 +244,23 @@ fun SamAiGeminiAssistantModal(
     }
 
     val realtimeCallState by realtimeManager.callState.collectAsState()
-    val realtimeSoundLevel by realtimeManager.soundLevel.collectAsState()
     val realtimeUserTranscript by realtimeManager.userTranscript.collectAsState()
     val realtimeAiTranscript by realtimeManager.aiTranscript.collectAsState()
 
-    val activeLiveSoundLevel = when {
-        isUsingFallbackRest -> when (liveCallState) {
-            VoiceCallState.SAM_SPEAKING -> ttsSoundLevel.coerceAtLeast(directVideoSoundLevel)
-            VoiceCallState.USER_SPEAKING -> directVideoSoundLevel
-            else -> 0f
-        }
-        else -> when (liveCallState) {
-            VoiceCallState.SAM_SPEAKING, VoiceCallState.USER_SPEAKING -> realtimeSoundLevel
-            else -> 0f
+    val readLiveSoundLevel = remember(ttsManager, directVideoCallManager, realtimeManager) {
+        {
+            if (isUsingFallbackRest) {
+                when (liveCallState) {
+                    VoiceCallState.SAM_SPEAKING -> ttsManager.ttsSoundLevel.value.coerceAtLeast(directVideoCallManager.soundLevel.value)
+                    VoiceCallState.USER_SPEAKING -> directVideoCallManager.soundLevel.value
+                    else -> 0f
+                }
+            } else {
+                when (liveCallState) {
+                    VoiceCallState.SAM_SPEAKING, VoiceCallState.USER_SPEAKING -> realtimeManager.soundLevel.value
+                    else -> 0f
+                }
+            }
         }
     }
 
@@ -681,8 +683,23 @@ fun SamAiGeminiAssistantModal(
                     enter = expandVertically(spring(dampingRatio = 0.78f, stiffness = 420f)) + fadeIn(),
                     exit = shrinkVertically(spring(dampingRatio = 0.85f, stiffness = 420f)) + fadeOut()
                 ) {
+                    val ttsSoundLevel by ttsManager.ttsSoundLevel.collectAsState()
+                    val directVideoSoundLevel by directVideoCallManager.soundLevel.collectAsState()
+                    val realtimeSoundLevel by realtimeManager.soundLevel.collectAsState()
+                    val minimizedSoundLevel = if (isUsingFallbackRest) {
+                        when (liveCallState) {
+                            VoiceCallState.SAM_SPEAKING -> ttsSoundLevel.coerceAtLeast(directVideoSoundLevel)
+                            VoiceCallState.USER_SPEAKING -> directVideoSoundLevel
+                            else -> 0f
+                        }
+                    } else {
+                        when (liveCallState) {
+                            VoiceCallState.SAM_SPEAKING, VoiceCallState.USER_SPEAKING -> realtimeSoundLevel
+                            else -> 0f
+                        }
+                    }
                     SamAiMinimizedSaturnBar(
-                        soundLevel = activeLiveSoundLevel,
+                        soundLevel = minimizedSoundLevel,
                         callState = liveCallState,
                         isMicMuted = isLiveMicMuted,
                         onExpandToFullScreen = {
@@ -1161,7 +1178,7 @@ fun SamAiGeminiAssistantModal(
                 SamAiVideoCallFullScreenOverlay(
                     callState = liveCallState,
                     isMicMuted = isLiveMicMuted,
-                    activeSoundLevel = activeLiveSoundLevel,
+                    activeSoundLevelProvider = readLiveSoundLevel,
                     hasCameraPermission = hasCameraPermission,
                     userTranscript = liveUserDraft,
                     aiTranscript = liveAiDraft,
@@ -1203,10 +1220,25 @@ fun SamAiGeminiAssistantModal(
                     onHangUp = hangUpLiveCall
                 )
             } else {
+                val ttsSoundLevel by ttsManager.ttsSoundLevel.collectAsState()
+                val directVideoSoundLevel by directVideoCallManager.soundLevel.collectAsState()
+                val realtimeSoundLevel by realtimeManager.soundLevel.collectAsState()
+                val voiceOrbSoundLevel = if (isUsingFallbackRest) {
+                    when (liveCallState) {
+                        VoiceCallState.SAM_SPEAKING -> ttsSoundLevel.coerceAtLeast(directVideoSoundLevel)
+                        VoiceCallState.USER_SPEAKING -> directVideoSoundLevel
+                        else -> 0f
+                    }
+                } else {
+                    when (liveCallState) {
+                        VoiceCallState.SAM_SPEAKING, VoiceCallState.USER_SPEAKING -> realtimeSoundLevel
+                        else -> 0f
+                    }
+                }
                 SamAiVoiceCallFullScreenOverlay(
                     callState = liveCallState,
                     isMicMuted = isLiveMicMuted,
-                    activeSoundLevel = activeLiveSoundLevel,
+                    activeSoundLevel = voiceOrbSoundLevel,
                     userTranscript = liveUserDraft,
                     aiTranscript = liveAiDraft,
                     statusNotice = liveCallStatusNotice,

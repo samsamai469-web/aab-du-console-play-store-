@@ -219,6 +219,90 @@ internal fun shouldSendSimliSkip(
     return isAvatarSpeaking || (expectedPlaybackEndAtMs > 0L && nowMs < expectedPlaybackEndAtMs + 800L)
 }
 
+internal fun enhanceOfferSdpForVideoSharpness(sdp: String): String {
+    if (sdp.isBlank()) return sdp
+    val lineEnding = if (sdp.contains("\r\n")) "\r\n" else "\n"
+    val lines = sdp.split("\r\n", "\n")
+    val out = ArrayList<String>(lines.size + 6)
+    val bitrateParams = "x-google-min-bitrate=1000;x-google-start-bitrate=1800;x-google-max-bitrate=3500"
+    val videoCodecNames = setOf("VP8", "VP9", "AV1", "H264")
+
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        if (!line.startsWith("m=video ")) {
+            out.add(line)
+            i++
+            continue
+        }
+
+        // Collect the entire m=video section up to the next m= section
+        val section = mutableListOf<String>()
+        while (i < lines.size && (section.isEmpty() || !lines[i].startsWith("m="))) {
+            section.add(lines[i])
+            i++
+        }
+
+        val hasBandwidthLine = section.any { it.startsWith("b=AS:") || it.startsWith("b=TIAS:") }
+        val targetPayloads = linkedSetOf<String>()
+        val existingFmtpPayloads = hashSetOf<String>()
+
+        for (sLine in section) {
+            if (sLine.startsWith("a=rtpmap:")) {
+                val rest = sLine.removePrefix("a=rtpmap:")
+                val spaceIdx = rest.indexOf(' ')
+                if (spaceIdx > 0) {
+                    val pt = rest.substring(0, spaceIdx)
+                    val codecName = rest.substring(spaceIdx + 1).substringBefore('/').uppercase()
+                    if (codecName in videoCodecNames) {
+                        targetPayloads.add(pt)
+                    }
+                }
+            } else if (sLine.startsWith("a=fmtp:")) {
+                val rest = sLine.removePrefix("a=fmtp:")
+                val pt = rest.substringBefore(' ')
+                if (pt.isNotBlank()) {
+                    existingFmtpPayloads.add(pt)
+                }
+            }
+        }
+
+        var insertedBandwidth = hasBandwidthLine
+        for (sLine in section) {
+            if (sLine.startsWith("a=fmtp:")) {
+                val rest = sLine.removePrefix("a=fmtp:")
+                val pt = rest.substringBefore(' ')
+                if (pt in targetPayloads && !sLine.contains("x-google-start-bitrate")) {
+                    val sep = if (sLine.trimEnd().endsWith(";")) "" else ";"
+                    out.add("$sLine$sep$bitrateParams")
+                } else {
+                    out.add(sLine)
+                }
+            } else {
+                out.add(sLine)
+            }
+
+            if (!insertedBandwidth && sLine.startsWith("c=")) {
+                out.add("b=AS:2500")
+                insertedBandwidth = true
+            } else if (sLine.startsWith("a=rtpmap:")) {
+                val pt = sLine.removePrefix("a=rtpmap:").substringBefore(' ')
+                if (pt in targetPayloads && pt !in existingFmtpPayloads) {
+                    out.add("a=fmtp:$pt $bitrateParams")
+                    existingFmtpPayloads.add(pt)
+                }
+            }
+        }
+        if (!insertedBandwidth) {
+            val mIdx = out.lastIndexOf(section.first())
+            if (mIdx >= 0) {
+                out.add(mIdx + 1, "b=AS:2500")
+            }
+        }
+    }
+    return out.joinToString(lineEnding)
+}
+
 /**
  * Client WebRTC + WebSocket temps réel pour Simli (/compose/token + /compose/ice + /compose/webrtc/p2p).
  * Reçoit les chunks PCM 24 kHz de Gemini Live, les convertit en PCM 16 kHz mono et diffuse
@@ -908,6 +992,10 @@ class SimliVideoAvatarManager(context: Context) {
             constraints
         )
         val rawOffer = offerDeferred.await()
+        val tunedOffer = SessionDescription(
+            rawOffer.type,
+            enhanceOfferSdpForVideoSharpness(rawOffer.description)
+        )
 
         val setLocalDeferred = CompletableDeferred<Boolean>()
         pc.setLocalDescription(
@@ -919,7 +1007,7 @@ class SimliVideoAvatarManager(context: Context) {
                     setLocalDeferred.completeExceptionally(IllegalStateException(error ?: "Erreur setLocalDescription"))
                 }
             },
-            rawOffer
+            tunedOffer
         )
         setLocalDeferred.await()
 
@@ -927,7 +1015,7 @@ class SimliVideoAvatarManager(context: Context) {
         withTimeoutOrNull(2_800L) {
             iceCompleteDeferred.await()
         }
-        val finalOffer = pc.localDescription ?: rawOffer
+        val finalOffer = pc.localDescription ?: tunedOffer
 
         val ws = wsDeferred.await()
         val offerPayload = buildJsonObject {

@@ -5,6 +5,7 @@ import com.example.ui.components.VideoCallLayoutMode
 import com.example.ui.components.VoiceCallState
 import com.example.ui.components.computeWhatsAppPipSizeDp
 import com.example.ui.components.inferAvatarGesture
+import com.example.ui.components.selectPreferredVideoFpsRange
 import com.example.ui.components.swapVideoCallLayoutMode
 import com.example.util.resample24kTo16kPcm
 import org.junit.Assert.assertEquals
@@ -127,5 +128,20 @@ class VideoCallAvatarGestureTest {
 
         mode = swapVideoCallLayoutMode(mode)
         assertEquals(VideoCallLayoutMode.AVATAR_MAIN, mode)
+    }
+
+    @Test
+    fun selectPreferredVideoFpsRange_prefersSmooth30FpsWithoutStarvingLowLight() {
+        val ranges = listOf(
+            7 to 30,
+            15 to 15,
+            15 to 30,
+            24 to 30,
+            30 to 30
+        )
+        assertEquals(24 to 30, selectPreferredVideoFpsRange(ranges))
+
+        val fixedOnly = listOf(15 to 15, 30 to 30)
+        assertEquals(30 to 30, selectPreferredVideoFpsRange(fixedOnly))
     }
 }
