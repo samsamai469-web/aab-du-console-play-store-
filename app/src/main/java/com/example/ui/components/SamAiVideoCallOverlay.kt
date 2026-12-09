@@ -29,6 +29,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -55,6 +56,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -62,8 +64,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.GraphicEq
@@ -112,12 +114,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
@@ -197,6 +201,24 @@ internal fun shouldKeepVideoVisualDuringTransition(
         return false
     }
     return hasLiveVideo || hasValidSnapshot
+}
+
+enum class VideoCallLayoutMode {
+    AVATAR_MAIN,
+    USER_MAIN
+}
+
+internal fun swapVideoCallLayoutMode(current: VideoCallLayoutMode): VideoCallLayoutMode =
+    if (current == VideoCallLayoutMode.AVATAR_MAIN) {
+        VideoCallLayoutMode.USER_MAIN
+    } else {
+        VideoCallLayoutMode.AVATAR_MAIN
+    }
+
+internal fun computeWhatsAppPipSizeDp(maxWidthDp: Float, maxHeightDp: Float): Pair<Float, Float> {
+    val pipW = minOf(104f, (maxWidthDp * 0.28f).coerceAtLeast(72f))
+    val pipH = minOf(176f, (maxHeightDp * 0.34f).coerceAtLeast(120f))
+    return pipW to pipH
 }
 
 internal fun inferAvatarGesture(
@@ -291,6 +313,7 @@ fun SamAiVideoCallFullScreenOverlay(
     var lensFacing by rememberSaveable { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var isTorchEnabled by rememberSaveable { mutableStateOf(false) }
     var hasFlashUnit by remember { mutableStateOf(true) }
+    var layoutMode by rememberSaveable { mutableStateOf(VideoCallLayoutMode.AVATAR_MAIN) }
 
     // Coupe automatiquement la torche si on passe en caméra frontale
     LaunchedEffect(lensFacing) {
@@ -508,84 +531,74 @@ fun SamAiVideoCallFullScreenOverlay(
                         .fillMaxWidth()
                 ) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val isLandscapeWide = maxWidth >= 600.dp && maxWidth > maxHeight
-                        if (isLandscapeWide) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                SamAiVideoAvatarPane(
-                                    gesture = currentGesture,
-                                    callState = callState,
-                                    activeSoundLevel = activeSoundLevel,
-                                    aiTranscript = aiTranscript,
-                                    simliState = simliState,
-                                    simliVideoTrack = simliVideoTrack,
-                                    simliEglContext = simliEglContext,
-                                    onTap = {
-                                        lastActivityMs = System.currentTimeMillis()
-                                        if (isRestingNap) {
-                                            isRestingNap = false
-                                        } else {
-                                            onAvatarTap()
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                )
+                        val totalW = maxWidth.coerceAtLeast(120.dp)
+                        val totalH = maxHeight.coerceAtLeast(180.dp)
+                        val pipMargin = 16.dp
+                        val (pipWRaw, pipHRaw) = computeWhatsAppPipSizeDp(totalW.value, totalH.value)
+                        val pipW = pipWRaw.dp
+                        val pipH = pipHRaw.dp
+                        val pipX = (totalW - pipW - pipMargin).coerceAtLeast(0.dp)
+                        val pipY = pipMargin
 
-                                CameraXLivePreviewPane(
-                                    hasCameraPermission = hasCameraPermission,
-                                    lensFacing = lensFacing,
-                                    isTorchEnabled = isTorchEnabled,
-                                    onFlashAvailabilityChanged = { hasFlashUnit = it },
-                                    onFrameCaptured = onVideoFrameCaptured,
-                                    onRequestCameraPermission = onRequestCameraPermission,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                )
-                            }
-                        } else {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                SamAiVideoAvatarPane(
-                                    gesture = currentGesture,
-                                    callState = callState,
-                                    activeSoundLevel = activeSoundLevel,
-                                    aiTranscript = aiTranscript,
-                                    simliState = simliState,
-                                    simliVideoTrack = simliVideoTrack,
-                                    simliEglContext = simliEglContext,
-                                    onTap = {
-                                        lastActivityMs = System.currentTimeMillis()
-                                        if (isRestingNap) {
-                                            isRestingNap = false
-                                        } else {
-                                            onAvatarTap()
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
+                        val isAvatarMain = layoutMode == VideoCallLayoutMode.AVATAR_MAIN
+                        val animSpec = tween<androidx.compose.ui.unit.Dp>(
+                            durationMillis = 240,
+                            easing = FastOutSlowInEasing
+                        )
 
-                                CameraXLivePreviewPane(
-                                    hasCameraPermission = hasCameraPermission,
-                                    lensFacing = lensFacing,
-                                    isTorchEnabled = isTorchEnabled,
-                                    onFlashAvailabilityChanged = { hasFlashUnit = it },
-                                    onFrameCaptured = onVideoFrameCaptured,
-                                    onRequestCameraPermission = onRequestCameraPermission,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
-                            }
-                        }
+                        val avatarX by animateDpAsState(targetValue = if (isAvatarMain) 0.dp else pipX, animationSpec = animSpec, label = "avatarX")
+                        val avatarY by animateDpAsState(targetValue = if (isAvatarMain) 0.dp else pipY, animationSpec = animSpec, label = "avatarY")
+                        val avatarW by animateDpAsState(targetValue = if (isAvatarMain) totalW else pipW, animationSpec = animSpec, label = "avatarW")
+                        val avatarH by animateDpAsState(targetValue = if (isAvatarMain) totalH else pipH, animationSpec = animSpec, label = "avatarH")
+
+                        val userX by animateDpAsState(targetValue = if (isAvatarMain) pipX else 0.dp, animationSpec = animSpec, label = "userX")
+                        val userY by animateDpAsState(targetValue = if (isAvatarMain) pipY else 0.dp, animationSpec = animSpec, label = "userY")
+                        val userW by animateDpAsState(targetValue = if (isAvatarMain) pipW else totalW, animationSpec = animSpec, label = "userW")
+                        val userH by animateDpAsState(targetValue = if (isAvatarMain) pipH else totalH, animationSpec = animSpec, label = "userH")
+
+                        SamAiVideoAvatarPane(
+                            gesture = currentGesture,
+                            callState = callState,
+                            activeSoundLevel = activeSoundLevel,
+                            aiTranscript = aiTranscript,
+                            simliState = simliState,
+                            simliVideoTrack = simliVideoTrack,
+                            simliEglContext = simliEglContext,
+                            isFloatingPip = !isAvatarMain,
+                            isInteractive = true,
+                            onTap = {
+                                lastActivityMs = System.currentTimeMillis()
+                                isRestingNap = false
+                                if (!isAvatarMain) {
+                                    layoutMode = swapVideoCallLayoutMode(layoutMode)
+                                }
+                            },
+                            modifier = Modifier
+                                .offset { IntOffset(avatarX.roundToPx(), avatarY.roundToPx()) }
+                                .size(width = avatarW, height = avatarH)
+                                .zIndex(if (isAvatarMain) 1f else 2f)
+                        )
+
+                        CameraXLivePreviewPane(
+                            hasCameraPermission = hasCameraPermission,
+                            lensFacing = lensFacing,
+                            isTorchEnabled = isTorchEnabled,
+                            isFloatingPip = isAvatarMain,
+                            isInteractive = true,
+                            onFlashAvailabilityChanged = { hasFlashUnit = it },
+                            onFrameCaptured = onVideoFrameCaptured,
+                            onRequestCameraPermission = onRequestCameraPermission,
+                            onTap = {
+                                lastActivityMs = System.currentTimeMillis()
+                                if (isAvatarMain) {
+                                    layoutMode = swapVideoCallLayoutMode(layoutMode)
+                                }
+                            },
+                            modifier = Modifier
+                                .offset { IntOffset(userX.roundToPx(), userY.roundToPx()) }
+                                .size(width = userW, height = userH)
+                                .zIndex(if (isAvatarMain) 2f else 1f)
+                        )
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
@@ -642,137 +655,240 @@ fun SamAiVideoCallFullScreenOverlay(
                 }
 
                 // =============================================================
-                // COMMANDES D'APPEL VIDÉO EN BAS (CIBLES >= 48dp)
+                // COMMANDES D'APPEL VIDÉO EN BAS (HAUT CONTRASTE + LIBELLÉS)
                 // =============================================================
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(30.dp),
+                    color = Color(0xFF1A212E),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                    shadowElevation = 10.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(top = 2.dp, bottom = 22.dp)
                 ) {
-                    // 1. Couper / Activer le micro
-                    Surface(
-                        onClick = {
-                            lastActivityMs = System.currentTimeMillis()
-                            onToggleMute()
-                        },
-                        shape = CircleShape,
-                        color = if (isMicMuted) Color(0xFFD32F2F) else Color(0xFF232936),
+                    Row(
                         modifier = Modifier
-                            .size(52.dp)
-                            .testTag("btn_video_call_mute")
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                contentDescription = stringResource(R.string.video_call_toggle_mic),
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-
-                    // 2. Changer caméra Arrière <-> Avant
-                    Surface(
-                        onClick = {
-                            lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
-                                CameraSelector.LENS_FACING_FRONT
-                            } else {
-                                CameraSelector.LENS_FACING_BACK
-                            }
-                        },
-                        shape = CircleShape,
-                        color = Color(0xFF232936),
-                        modifier = Modifier
-                            .size(52.dp)
-                            .testTag("btn_video_switch_camera")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Cameraswitch,
-                                contentDescription = stringResource(R.string.video_call_switch_camera),
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-
-                    // 3. Raccrocher l'appel (rouge)
-                    Surface(
-                        onClick = {
-                            isTorchEnabled = false
-                            onHangUp()
-                        },
-                        shape = CircleShape,
-                        color = Color(0xFFE53935),
-                        shadowElevation = 8.dp,
-                        modifier = Modifier
-                            .size(64.dp)
-                            .testTag("btn_video_hang_up_call")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.video_call_hang_up),
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-                    }
-
-                    // 4. Allumer / Éteindre la lampe torche (caméra arrière)
-                    val canUseTorch = lensFacing == CameraSelector.LENS_FACING_BACK && hasFlashUnit && hasCameraPermission
-                    Surface(
-                        onClick = {
-                            if (canUseTorch) {
-                                isTorchEnabled = !isTorchEnabled
-                            }
-                        },
-                        enabled = canUseTorch,
-                        shape = CircleShape,
-                        color = when {
-                            isTorchEnabled && canUseTorch -> Color(0xFFFFB300)
-                            canUseTorch -> Color(0xFF232936)
-                            else -> Color(0xFF171B24)
-                        },
-                        modifier = Modifier
-                            .size(52.dp)
-                            .testTag("btn_video_toggle_torch")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isTorchEnabled && canUseTorch) Icons.Default.FlashlightOn else Icons.Default.FlashlightOff,
-                                contentDescription = stringResource(R.string.video_call_toggle_torch),
-                                tint = when {
-                                    isTorchEnabled && canUseTorch -> Color(0xFF101216)
-                                    canUseTorch -> Color.White
-                                    else -> Color.White.copy(alpha = 0.32f)
+                        // 1. Couper / Activer le micro
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    lastActivityMs = System.currentTimeMillis()
+                                    onToggleMute()
                                 },
-                                modifier = Modifier.size(24.dp)
+                                shape = CircleShape,
+                                color = if (isMicMuted) Color(0xFFD32F2F) else Color(0xFF2D3748),
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    if (isMicMuted) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.28f)
+                                ),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .testTag("btn_video_call_mute")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                                        contentDescription = stringResource(R.string.video_call_toggle_mic),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(25.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.video_call_btn_mic),
+                                color = if (isMicMuted) Color(0xFFFF8A80) else Color.White.copy(alpha = 0.92f),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1
                             )
                         }
-                    }
 
-                    // 5. Interrompre Sam AI ou envoyer la parole immédiatement
-                    Surface(
-                        onClick = {
-                            lastActivityMs = System.currentTimeMillis()
-                            isRestingNap = false
-                            onInterruptOrSpeak()
-                        },
-                        shape = CircleShape,
-                        color = Color(0xFF232936),
-                        modifier = Modifier
-                            .size(52.dp)
-                            .testTag("btn_video_call_interrupt")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.RecordVoiceOver,
-                                contentDescription = stringResource(R.string.video_call_interrupt_or_speak),
-                                tint = Color(0xFF00C853),
-                                modifier = Modifier.size(24.dp)
+                        // 2. Changer caméra Arrière <-> Avant
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                                        CameraSelector.LENS_FACING_FRONT
+                                    } else {
+                                        CameraSelector.LENS_FACING_BACK
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = Color(0xFF2D3748),
+                                border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.28f)),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .testTag("btn_video_switch_camera")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Cameraswitch,
+                                        contentDescription = stringResource(R.string.video_call_switch_camera),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(25.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.video_call_btn_camera),
+                                color = Color.White.copy(alpha = 0.92f),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1
+                            )
+                        }
+
+                        // 3. Raccrocher l'appel (rouge vif)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    isTorchEnabled = false
+                                    onHangUp()
+                                },
+                                shape = CircleShape,
+                                color = Color(0xFFE53935),
+                                border = BorderStroke(1.5.dp, Color(0xFFFFCDD2).copy(alpha = 0.72f)),
+                                shadowElevation = 10.dp,
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .testTag("btn_video_hang_up_call")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.CallEnd,
+                                        contentDescription = stringResource(R.string.video_call_hang_up),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.video_call_btn_end),
+                                color = Color(0xFFFFCDD2),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1
+                            )
+                        }
+
+                        // 4. Allumer / Éteindre la lampe torche (caméra arrière)
+                        val canUseTorch = lensFacing == CameraSelector.LENS_FACING_BACK && hasFlashUnit && hasCameraPermission
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    if (canUseTorch) {
+                                        isTorchEnabled = !isTorchEnabled
+                                    }
+                                },
+                                enabled = canUseTorch,
+                                shape = CircleShape,
+                                color = when {
+                                    isTorchEnabled && canUseTorch -> Color(0xFFFFB300)
+                                    canUseTorch -> Color(0xFF2D3748)
+                                    else -> Color(0xFF222834)
+                                },
+                                border = BorderStroke(
+                                    1.2.dp,
+                                    when {
+                                        isTorchEnabled && canUseTorch -> Color(0xFFFFF8E1)
+                                        canUseTorch -> Color.White.copy(alpha = 0.28f)
+                                        else -> Color.White.copy(alpha = 0.14f)
+                                    }
+                                ),
+                                shadowElevation = if (canUseTorch) 4.dp else 0.dp,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .testTag("btn_video_toggle_torch")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isTorchEnabled && canUseTorch) Icons.Default.FlashlightOn else Icons.Default.FlashlightOff,
+                                        contentDescription = stringResource(R.string.video_call_toggle_torch),
+                                        tint = when {
+                                            isTorchEnabled && canUseTorch -> Color(0xFF101216)
+                                            canUseTorch -> Color.White
+                                            else -> Color.White.copy(alpha = 0.48f)
+                                        },
+                                        modifier = Modifier.size(25.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.video_call_btn_torch),
+                                color = when {
+                                    isTorchEnabled && canUseTorch -> Color(0xFFFFCA28)
+                                    canUseTorch -> Color.White.copy(alpha = 0.92f)
+                                    else -> Color.White.copy(alpha = 0.48f)
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1
+                            )
+                        }
+
+                        // 5. Interrompre Sam AI ou envoyer la parole immédiatement
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    lastActivityMs = System.currentTimeMillis()
+                                    isRestingNap = false
+                                    onInterruptOrSpeak()
+                                },
+                                shape = CircleShape,
+                                color = Color(0xFF1B3A2B),
+                                border = BorderStroke(1.2.dp, Color(0xFF4CAF50).copy(alpha = 0.72f)),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .testTag("btn_video_call_interrupt")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.RecordVoiceOver,
+                                        contentDescription = stringResource(R.string.video_call_interrupt_or_speak),
+                                        tint = Color(0xFF69F0AE),
+                                        modifier = Modifier.size(25.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.video_call_btn_speak),
+                                color = Color(0xFFA5D6A7),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1
                             )
                         }
                     }
@@ -796,6 +912,8 @@ fun SamAiVideoAvatarPane(
     simliState: SimliAvatarState = SimliAvatarState.IDLE,
     simliVideoTrack: VideoTrack? = null,
     simliEglContext: EglBase.Context? = null,
+    isFloatingPip: Boolean = false,
+    isInteractive: Boolean = true,
     onTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -817,10 +935,11 @@ fun SamAiVideoAvatarPane(
         }
     }
 
+    val hasValidSnapshot = lastGoodAvatarBitmap != null && !lastGoodAvatarBitmap!!.isRecycled
     val hasLiveSimliVideo = simliState == SimliAvatarState.LIVE &&
         simliVideoTrack != null &&
-        simliEglContext != null
-    val hasValidSnapshot = lastGoodAvatarBitmap != null && !lastGoodAvatarBitmap!!.isRecycled
+        simliEglContext != null &&
+        (hasRenderedTrackFrame || !hasValidSnapshot)
     val hasContinuousVisual = shouldKeepVideoVisualDuringTransition(
         simliState = simliState,
         hasLiveVideo = hasLiveSimliVideo,
@@ -847,19 +966,21 @@ fun SamAiVideoAvatarPane(
             isSpeaking -> Color(0xFFFFCA28).copy(alpha = 0.85f)
             callState == VoiceCallState.THINKING -> Color(0xFF42A5F5).copy(alpha = 0.75f)
             hasContinuousVisual -> Color(0xFF4CAF50).copy(alpha = 0.60f)
-            else -> Color.White.copy(alpha = 0.16f)
+            else -> Color.White.copy(alpha = 0.22f)
         },
         label = "avatarCardBorder"
     )
+    val cornerRadius = if (isFloatingPip) 14.dp else 22.dp
 
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(cornerRadius),
         color = if (hasContinuousVisual) Color(0xFF0B0D12) else Color(0xFF28282E),
-        border = BorderStroke(1.5.dp, borderColor),
-        shadowElevation = 0.dp,
+        border = BorderStroke(if (isFloatingPip) 1.5.dp else 1.2.dp, borderColor),
+        shadowElevation = if (isFloatingPip) 10.dp else 0.dp,
         modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .clickable(
+                enabled = isInteractive,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onTap
@@ -945,110 +1066,144 @@ fun SamAiVideoAvatarPane(
                 }
             }
 
-            // Dégradé subtil en bas pour lisibilité des badges sans altérer le sujet
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(72.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
+            if (!isFloatingPip) {
+                // Dégradé subtil en bas pour lisibilité des badges sans altérer le sujet
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(72.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
+                            )
                         )
-                    )
-            )
+                )
 
-            // Badge discret "Sara" en haut à gauche
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.56f),
-                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (hasLiveSimliVideo) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF4CAF50))
-                        )
-                    } else if (simliState == SimliAvatarState.CONNECTING && hasContinuousVisual) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFFFFCA28))
-                        )
-                    }
-                    Text(
-                        text = when {
-                            hasLiveSimliVideo -> stringResource(R.string.video_call_simli_live)
-                            simliState == SimliAvatarState.CONNECTING && hasContinuousVisual -> "Sara • Reconnexion..."
-                            simliState == SimliAvatarState.CONNECTING -> stringResource(R.string.video_call_simli_connecting)
-                            else -> "Sara • Simli"
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
-            }
-
-            // Badge d'attitude humaine en bas à gauche + barres d'onde vocale si SAM parle
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                // Badge discret "Sara" en haut à gauche
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.62f),
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
+                    color = Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        val gestureIcon = when (gesture) {
-                            AvatarGesture.GREETING_WAVE -> Icons.Default.WavingHand
-                            AvatarGesture.LAUGHING_WARM -> Icons.Default.SentimentVerySatisfied
-                            AvatarGesture.DEMONSTRATING -> Icons.Default.PanTool
-                            AvatarGesture.AGREEING_NOD -> Icons.Default.ThumbUp
-                            AvatarGesture.RESTING_NAP -> Icons.Default.NightsStay
-                            else -> Icons.Default.RecordVoiceOver
+                        if (hasLiveSimliVideo) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF4CAF50))
+                            )
+                        } else if (simliState == SimliAvatarState.CONNECTING && hasContinuousVisual) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFFCA28))
+                            )
                         }
-                        Icon(
-                            imageVector = gestureIcon,
-                            contentDescription = null,
-                            tint = when (gesture) {
-                                AvatarGesture.RESTING_NAP -> Color(0xFF9FA8DA)
-                                AvatarGesture.LAUGHING_WARM, AvatarGesture.GREETING_WAVE -> Color(0xFFFFCA28)
-                                else -> Color(0xFF81C784)
-                            },
-                            modifier = Modifier.size(14.dp)
-                        )
                         Text(
-                            text = gesture.badgeLabel,
+                            text = when {
+                                hasLiveSimliVideo -> stringResource(R.string.video_call_simli_live)
+                                simliState == SimliAvatarState.CONNECTING && hasContinuousVisual -> "Sara • Reconnexion..."
+                                simliState == SimliAvatarState.CONNECTING -> stringResource(R.string.video_call_simli_connecting)
+                                else -> "Sara • Simli"
+                            },
                             color = Color.White,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
                         )
                     }
                 }
 
-                if (isSpeaking) {
-                    SaraSpeakingWaveBars(activeSoundLevel = activeSoundLevel)
+                // Badge d'attitude humaine en bas à gauche + barres d'onde vocale si SAM parle
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.62f),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val gestureIcon = when (gesture) {
+                                AvatarGesture.GREETING_WAVE -> Icons.Default.WavingHand
+                                AvatarGesture.LAUGHING_WARM -> Icons.Default.SentimentVerySatisfied
+                                AvatarGesture.DEMONSTRATING -> Icons.Default.PanTool
+                                AvatarGesture.AGREEING_NOD -> Icons.Default.ThumbUp
+                                AvatarGesture.RESTING_NAP -> Icons.Default.NightsStay
+                                else -> Icons.Default.RecordVoiceOver
+                            }
+                            Icon(
+                                imageVector = gestureIcon,
+                                contentDescription = null,
+                                tint = when (gesture) {
+                                    AvatarGesture.RESTING_NAP -> Color(0xFF9FA8DA)
+                                    AvatarGesture.LAUGHING_WARM, AvatarGesture.GREETING_WAVE -> Color(0xFFFFCA28)
+                                    else -> Color(0xFF81C784)
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = gesture.badgeLabel,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (isSpeaking) {
+                        SaraSpeakingWaveBars(activeSoundLevel = activeSoundLevel)
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.56f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        hasLiveSimliVideo -> Color(0xFF4CAF50)
+                                        simliState == SimliAvatarState.CONNECTING -> Color(0xFFFFCA28)
+                                        else -> Color.White.copy(alpha = 0.6f)
+                                    }
+                                )
+                        )
+                        Text(
+                            text = "Sara",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
                 }
             }
         }
@@ -1083,69 +1238,75 @@ private fun SaraWaitingAvatarPlaceholder(
         label = "breathPhase"
     )
     val breathScale = 1.0f + sin(breathPhase) * 0.03f + (if (isSpeaking) smoothedLevel * 0.14f else 0f)
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isCompact = maxHeight < 170.dp
+        Column(
             modifier = Modifier
-                .size(92.dp)
-                .graphicsLayer {
-                    val s = breathScale.coerceIn(0.95f, 1.22f)
-                    scaleX = s
-                    scaleY = s
-                }
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            if (isSpeaking) Color(0xFFFFCA28).copy(alpha = 0.42f) else Color(0xFF4CAF50).copy(alpha = 0.34f),
-                            Color(0xFF1B232E)
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = if (isCompact) 8.dp else 20.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(if (isCompact) 44.dp else 92.dp)
+                    .graphicsLayer {
+                        val s = breathScale.coerceIn(0.95f, 1.22f)
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                if (isSpeaking) Color(0xFFFFCA28).copy(alpha = 0.42f) else Color(0xFF4CAF50).copy(alpha = 0.34f),
+                                Color(0xFF1B232E)
+                            )
                         )
                     )
+            ) {
+                Text(
+                    text = "S",
+                    color = Color.White,
+                    style = (if (isCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineLarge)
+                        .copy(fontWeight = FontWeight.Bold)
                 )
-        ) {
-            Text(
-                text = "S",
-                color = Color.White,
-                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold)
-            )
-        }
+            }
 
-        Spacer(modifier = Modifier.height(12.dp))
+            if (!isCompact) {
+                Spacer(modifier = Modifier.height(12.dp))
 
-        Text(
-            text = when (simliState) {
-                SimliAvatarState.CONNECTING -> stringResource(R.string.video_call_simli_connecting)
-                SimliAvatarState.KEY_MISSING -> "Sara • Avatar vidéo Simli"
-                else -> "Sara • Mode vocal actif"
-            },
-            color = Color.White,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-            textAlign = TextAlign.Center
-        )
+                Text(
+                    text = when (simliState) {
+                        SimliAvatarState.CONNECTING -> stringResource(R.string.video_call_simli_connecting)
+                        SimliAvatarState.KEY_MISSING -> "Sara • Avatar vidéo Simli"
+                        else -> "Sara • Mode vocal actif"
+                    },
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    textAlign = TextAlign.Center
+                )
 
-        if (simliState == SimliAvatarState.KEY_MISSING) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = stringResource(R.string.video_call_simli_key_needed),
-                color = Color(0xFFFFF8E1).copy(alpha = 0.88f),
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-        } else if (simliState == SimliAvatarState.CONNECTING) {
-            Spacer(modifier = Modifier.height(10.dp))
-            androidx.compose.material3.CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                strokeWidth = 2.2.dp,
-                color = Color(0xFF81C784)
-            )
+                if (simliState == SimliAvatarState.KEY_MISSING) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.video_call_simli_key_needed),
+                        color = Color(0xFFFFF8E1).copy(alpha = 0.88f),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (simliState == SimliAvatarState.CONNECTING) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.2.dp,
+                        color = Color(0xFF81C784)
+                    )
+                }
+            }
         }
     }
 }
@@ -1239,15 +1400,19 @@ fun CameraXLivePreviewPane(
     hasCameraPermission: Boolean,
     lensFacing: Int,
     isTorchEnabled: Boolean,
+    isFloatingPip: Boolean = false,
+    isInteractive: Boolean = true,
     onFlashAvailabilityChanged: (Boolean) -> Unit,
     onFrameCaptured: (ByteArray, Float) -> Unit,
     onRequestCameraPermission: () -> Unit,
+    onTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnFrameCaptured by rememberUpdatedState(onFrameCaptured)
     val currentOnFlashChanged by rememberUpdatedState(onFlashAvailabilityChanged)
+    val currentOnTap by rememberUpdatedState(onTap)
 
     var cameraErrorText by remember { mutableStateOf<String?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
@@ -1436,20 +1601,21 @@ fun CameraXLivePreviewPane(
         )
     }
 
+    val camCornerRadius = if (isFloatingPip) 14.dp else 22.dp
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(camCornerRadius),
         color = Color(0xFF10131A),
         border = BorderStroke(
-            1.5.dp,
+            if (isFloatingPip) 1.5.dp else 1.2.dp,
             if (isTorchEnabled && lensFacing == CameraSelector.LENS_FACING_BACK) {
                 Color(0xFFFFCA28).copy(alpha = 0.78f)
             } else {
-                Color.White.copy(alpha = 0.16f)
+                Color.White.copy(alpha = if (isFloatingPip) 0.28f else 0.16f)
             }
         ),
-        shadowElevation = 6.dp,
+        shadowElevation = if (isFloatingPip) 10.dp else 6.dp,
         modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(camCornerRadius))
             .testTag("pane_video_camera_preview")
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -1457,39 +1623,53 @@ fun CameraXLivePreviewPane(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(20.dp),
+                        .clickable(
+                            enabled = isInteractive,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { currentOnTap() }
+                        )
+                        .padding(if (isFloatingPip) 10.dp else 20.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
                         imageVector = Icons.Default.VideocamOff,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(40.dp)
+                        tint = Color.White.copy(alpha = 0.75f),
+                        modifier = Modifier.size(if (isFloatingPip) 26.dp else 40.dp)
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = stringResource(R.string.video_call_camera_permission_needed),
-                        color = Color.White.copy(alpha = 0.88f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onRequestCameraPermission,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_grant_camera_in_video")
-                    ) {
-                        Text(text = stringResource(R.string.video_call_enable_camera))
+                    if (!isFloatingPip) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = stringResource(R.string.video_call_camera_permission_needed),
+                            color = Color.White.copy(alpha = 0.88f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = onRequestCameraPermission,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_grant_camera_in_video")
+                        ) {
+                            Text(text = stringResource(R.string.video_call_enable_camera))
+                        }
                     }
                 }
             } else if (!cameraErrorText.isNullOrBlank()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(20.dp),
+                        .clickable(
+                            enabled = isInteractive,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { currentOnTap() }
+                        )
+                        .padding(if (isFloatingPip) 10.dp else 20.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -1497,23 +1677,27 @@ fun CameraXLivePreviewPane(
                         imageVector = Icons.Default.VideocamOff,
                         contentDescription = null,
                         tint = Color(0xFFEF5350),
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(if (isFloatingPip) 24.dp else 36.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = cameraErrorText.orEmpty(),
-                        color = Color.White.copy(alpha = 0.88f),
-                        style = MaterialTheme.typography.bodySmall,
-                        textAlign = TextAlign.Center
-                    )
+                    if (!isFloatingPip) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = cameraErrorText.orEmpty(),
+                            color = Color.White.copy(alpha = 0.88f),
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             } else {
                 AndroidView(
                     factory = { previewView },
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(boundCamera, previewView) {
+                        .pointerInput(boundCamera, previewView, isInteractive) {
+                            if (!isInteractive) return@pointerInput
                             detectTapGestures { offset ->
+                                currentOnTap()
                                 val cam = boundCamera ?: return@detectTapGestures
                                 try {
                                     val point = previewView.meteringPointFactory.createPoint(offset.x, offset.y)
@@ -1530,25 +1714,27 @@ fun CameraXLivePreviewPane(
                 )
             }
 
-            // Badge caméra en haut à gauche
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.56f),
-                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
-                        stringResource(R.string.video_call_camera_back)
-                    } else {
-                        stringResource(R.string.video_call_camera_front)
-                    },
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
+            // Badge caméra en haut à gauche (masqué en petite vignette pour garder le flux net)
+            if (!isFloatingPip) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                            stringResource(R.string.video_call_camera_back)
+                        } else {
+                            stringResource(R.string.video_call_camera_front)
+                        },
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
 
             // Indicateur lampe torche active en haut à droite
@@ -1558,10 +1744,13 @@ fun CameraXLivePreviewPane(
                     color = Color(0xFFFFB300).copy(alpha = 0.92f),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(10.dp)
+                        .padding(if (isFloatingPip) 6.dp else 10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(
+                            horizontal = if (isFloatingPip) 6.dp else 10.dp,
+                            vertical = if (isFloatingPip) 3.dp else 4.dp
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -1571,11 +1760,13 @@ fun CameraXLivePreviewPane(
                             tint = Color(0xFF101216),
                             modifier = Modifier.size(13.dp)
                         )
-                        Text(
-                            text = stringResource(R.string.video_call_torch_on),
-                            color = Color(0xFF101216),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                        )
+                        if (!isFloatingPip) {
+                            Text(
+                                text = stringResource(R.string.video_call_torch_on),
+                                color = Color(0xFF101216),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                     }
                 }
             }

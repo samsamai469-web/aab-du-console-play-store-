@@ -1,8 +1,11 @@
 package com.example
 
 import com.example.ui.components.AvatarGesture
+import com.example.ui.components.VideoCallLayoutMode
 import com.example.ui.components.VoiceCallState
+import com.example.ui.components.computeWhatsAppPipSizeDp
 import com.example.ui.components.inferAvatarGesture
+import com.example.ui.components.swapVideoCallLayoutMode
 import com.example.util.resample24kTo16kPcm
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -106,5 +109,23 @@ class VideoCallAvatarGestureTest {
         val pcm16k = resample24kTo16kPcm(pcm24k)
         assertEquals(320 * 2, pcm16k.size) // 20 ms @ 16 kHz = 320 samples = 640 bytes
         assertTrue(resample24kTo16kPcm(ByteArray(0)).isEmpty())
+    }
+
+    @Test
+    fun whatsAppVideoCallLayout_uses104x176PipAndSwapsOnTap() {
+        val (pipW, pipH) = computeWhatsAppPipSizeDp(390f, 650f)
+        assertEquals(104f, pipW, 0.001f)
+        assertEquals(176f, pipH, 0.001f)
+
+        val (compactW, compactH) = computeWhatsAppPipSizeDp(280f, 400f)
+        assertEquals(78.4f, compactW, 0.1f)
+        assertEquals(136f, compactH, 0.1f)
+
+        var mode = VideoCallLayoutMode.AVATAR_MAIN
+        mode = swapVideoCallLayoutMode(mode)
+        assertEquals(VideoCallLayoutMode.USER_MAIN, mode)
+
+        mode = swapVideoCallLayoutMode(mode)
+        assertEquals(VideoCallLayoutMode.AVATAR_MAIN, mode)
     }
 }

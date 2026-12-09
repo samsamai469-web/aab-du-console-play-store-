@@ -237,14 +237,7 @@ class SimliVideoAvatarManager(context: Context) {
         private var peerFactoryInitialized = false
     }
 
-    init {
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                ensureWebRtcInitialized()
-            } catch (_: Throwable) {}
-        }
-    }
-
+    private val webrtcInitLock = Any()
     private val appContext = context.applicationContext
     private val apiKeyManager by lazy { ApiKeyManager(appContext) }
 
@@ -393,25 +386,31 @@ class SimliVideoAvatarManager(context: Context) {
         } catch (_: Throwable) {}
     }
 
-    private var prefetchedToken: String? = null
+    @Volatile
     private var prefetchedIceServers: List<PeerConnection.IceServer>? = null
-    private var prefetchJob: Job? = null
+
+    @Volatile
+    private var prefetchedIceAtMs: Long = 0L
+
+    private val isPrefetching = AtomicBoolean(false)
 
     fun prefetch(faceId: String = ApiKeyManager.SIMLI_SARA_FACE_ID) {
-        if ((prefetchedToken != null && prefetchedIceServers != null) || prefetchJob != null) return
-        prefetchJob = scope.launch(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val hasFreshIce = prefetchedIceServers != null && (now - prefetchedIceAtMs) < 240_000L
+        if ((peerConnectionFactory != null && hasFreshIce) || !isPrefetching.compareAndSet(false, true)) return
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 ensureWebRtcInitialized()
                 val apiKey = apiKeyManager.getActiveSimliApiKey()
-                if (apiKey.isNotBlank()) {
-                    val iceDef = async { requestIceServers(apiKey) }
-                    val tokenDef = async { requestSessionToken(apiKey, faceId) }
-                    prefetchedIceServers = iceDef.await()
-                    prefetchedToken = tokenDef.await()
-                    Log.d(TAG, "Jeton et serveurs ICE Simli préchargés avec succès en arrière-plan !")
+                if (apiKey.isNotBlank() && !hasFreshIce) {
+                    prefetchedIceServers = requestIceServers(apiKey)
+                    prefetchedIceAtMs = System.currentTimeMillis()
+                    Log.d(TAG, "WebRTC et serveurs ICE Simli préchauffés en arrière-plan")
                 }
             } catch (t: Throwable) {
-                Log.w(TAG, "Préchargement Simli échoué : ${t.message}")
+                Log.w(TAG, "Préchargement Simli ignoré : ${t.message}")
+            } finally {
+                isPrefetching.set(false)
             }
         }
     }
@@ -567,43 +566,46 @@ class SimliVideoAvatarManager(context: Context) {
         ensureWebRtcInitialized()
         if (!isActive.get()) return@withContext
 
-        // Utilisation des serveurs ICE et du jeton préchargés pour un démarrage instantané en 0.75s
-        val cachedIce = prefetchedIceServers
-        prefetchedIceServers = null
-        val iceServersDeferred = if (cachedIce != null) {
-            CompletableDeferred(cachedIce)
-        } else {
-            async { requestIceServers(apiKey) }
-        }
-
-        val cachedToken = prefetchedToken
-        prefetchedToken = null
-        val tokenDeferred = if (cachedToken != null) {
-            CompletableDeferred(cachedToken)
-        } else {
-            async { requestSessionToken(apiKey, faceId) }
-        }
-
-        val iceServers = iceServersDeferred.await()
-        if (!isActive.get()) return@withContext
+        val now = System.currentTimeMillis()
+        val cachedIce = prefetchedIceServers?.takeIf { (now - prefetchedIceAtMs) < 240_000L }
 
         var lastError: Throwable? = null
+        // 1er essai : exclure H.264/HEVC de l'offre SDP pour forcer VP8/VP9 logiciel I420 (aucun artefact couleur vert/rose)
+        // Repli uniquement si le serveur rejette explicitement l'offre VP8-only.
         for (softwareCodecsOnly in listOf(true, false)) {
             if (!isActive.get()) return@withContext
+            val tokenDeferred = async { requestSessionToken(apiKey, faceId) }
             try {
-                val sessionToken = tokenDeferred.await()
-                if (!isActive.get()) return@withContext
+                val iceServersDeferred = if (cachedIce != null && softwareCodecsOnly) {
+                    CompletableDeferred(cachedIce)
+                } else {
+                    async {
+                        requestIceServers(apiKey).also {
+                            prefetchedIceServers = it
+                            prefetchedIceAtMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+                val iceServers = iceServersDeferred.await()
+                if (!isActive.get()) {
+                    tokenDeferred.cancel()
+                    return@withContext
+                }
                 connectWithPeerOffer(
-                    sessionToken = sessionToken,
+                    tokenDeferred = tokenDeferred,
                     iceServers = iceServers,
                     softwareCodecsOnly = softwareCodecsOnly
                 )
                 return@withContext
             } catch (ce: CancellationException) {
+                tokenDeferred.cancel()
                 throw ce
             } catch (t: Throwable) {
+                tokenDeferred.cancel()
                 lastError = t
                 Log.w(TAG, "Tentative Simli (softwareOnly=$softwareCodecsOnly) échouée : ${t.message}")
+                prefetchedIceServers = null
+                prefetchedIceAtMs = 0L
                 cleanupConnectionOnly()
                 if (!softwareCodecsOnly || !isActive.get()) break
             }
@@ -612,7 +614,7 @@ class SimliVideoAvatarManager(context: Context) {
     }
 
     private suspend fun connectWithPeerOffer(
-        sessionToken: String,
+        tokenDeferred: kotlinx.coroutines.Deferred<String>,
         iceServers: List<PeerConnection.IceServer>,
         softwareCodecsOnly: Boolean
     ) = withContext(Dispatchers.IO) {
@@ -623,9 +625,128 @@ class SimliVideoAvatarManager(context: Context) {
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
         }
 
+        val hasTurnServer = iceServers.any { server ->
+            server.urls.any { url ->
+                url.startsWith("turn:", ignoreCase = true) ||
+                    url.startsWith("turns:", ignoreCase = true)
+            }
+        }
         val iceCompleteDeferred = CompletableDeferred<Boolean>()
         val answerDeferred = CompletableDeferred<SessionDescription>()
         val wsOpenDeferred = CompletableDeferred<Boolean>()
+
+        val wsListener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (!wsOpenDeferred.isCompleted) {
+                    wsOpenDeferred.complete(true)
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val trimmed = text.trim()
+                when {
+                    trimmed == "START" -> {
+                        isReadyForAudio.set(true)
+                        // 160ms de silence initial (16kHz * 2 octets * 0.16s) pour amorcer le flux vidéo WebRTC
+                        try {
+                            webSocket.send(ByteString.of(*ByteArray(5120)))
+                            lastAudioSentToSimliAtMs = System.currentTimeMillis()
+                        } catch (_: Throwable) {}
+                        updateLiveReadiness()
+                        mediaWatchdogJob?.cancel()
+                        mediaWatchdogJob = scope.launch {
+                            delay(10_000L)
+                            if (isActive.get() && !hasFirstVideoFrame.get()) {
+                                Log.w(TAG, "Aucune image vidéo WebRTC Simli reçue après 10s -> reconnexion automatique")
+                                scheduleAutoReconnect("Aucune image après 10s")
+                            }
+                        }
+                    }
+                    trimmed == "SPEAK" -> {
+                        avatarSpeakStartedAtMs = System.currentTimeMillis()
+                        _isAvatarSpeaking.value = true
+                        startSpeakStateWatchdog()
+                    }
+                    trimmed == "SILENT" -> {
+                        speakStateWatchdogJob?.cancel()
+                        expectedSimliPlaybackEndAtMs = 0L
+                        _isAvatarSpeaking.value = false
+                    }
+                    trimmed == "ACK" -> {}
+                    trimmed.startsWith("ENDFRAME") -> {
+                        speakStateWatchdogJob?.cancel()
+                        expectedSimliPlaybackEndAtMs = 0L
+                        _isAvatarSpeaking.value = false
+                    }
+                    trimmed == "STOP" || trimmed == "CLOSING" -> {
+                        speakStateWatchdogJob?.cancel()
+                        expectedSimliPlaybackEndAtMs = 0L
+                        _isAvatarSpeaking.value = false
+                        isReadyForAudio.set(false)
+                        if (isActive.get()) {
+                            scheduleAutoReconnect("Message serveur Simli : $trimmed")
+                        }
+                    }
+                    trimmed.startsWith("{") -> {
+                        try {
+                            val obj = jsonParser.parseToJsonElement(trimmed).jsonObject
+                            val msgType = obj["type"]?.jsonPrimitive?.contentOrNull
+                            val sdpStr = obj["sdp"]?.jsonPrimitive?.contentOrNull
+                            if (msgType.equals("answer", ignoreCase = true) && !sdpStr.isNullOrBlank()) {
+                                if (!answerDeferred.isCompleted) {
+                                    answerDeferred.complete(
+                                        SessionDescription(SessionDescription.Type.ANSWER, sdpStr)
+                                    )
+                                }
+                            }
+                            val errDetail = obj["error"]?.jsonPrimitive?.contentOrNull
+                                ?: obj["detail"]?.jsonPrimitive?.contentOrNull
+                            if (!errDetail.isNullOrBlank()) {
+                                Log.w(TAG, "Simli WS error: $errDetail")
+                                if (!answerDeferred.isCompleted) {
+                                    answerDeferred.completeExceptionally(IllegalStateException(errDetail))
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Parsing Simli JSON: ${t.message}")
+                        }
+                    }
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.w(TAG, "Simli WebSocket failure: ${t.message}")
+                val duringSetup = !answerDeferred.isCompleted
+                if (!wsOpenDeferred.isCompleted) wsOpenDeferred.completeExceptionally(t)
+                if (!answerDeferred.isCompleted) answerDeferred.completeExceptionally(t)
+                isReadyForAudio.set(false)
+                if (!duringSetup && isActive.get() && _state.value != SimliAvatarState.KEY_MISSING) {
+                    scheduleAutoReconnect("WebSocket Simli coupé : ${t.message}")
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                isReadyForAudio.set(false)
+                if (isActive.get() && answerDeferred.isCompleted) {
+                    scheduleAutoReconnect("WebSocket Simli fermé ($code)")
+                }
+            }
+        }
+
+        // Ouvre le WebSocket dès que le token arrive, en parallèle de createOffer + collecte ICE
+        val wsDeferred = async {
+            val sessionToken = tokenDeferred.await()
+            if (!isActive.get()) throw CancellationException("Simli arrêté")
+            val encodedToken = URLEncoder.encode(sessionToken, "UTF-8")
+            val wsUrl = "$SIMLI_WS_BASE/compose/webrtc/p2p?session_token=$encodedToken"
+            val wsReq = Request.Builder().url(wsUrl).build()
+            val ws = wsClient.newWebSocket(wsReq, wsListener)
+            webSocket = ws
+            withTimeoutOrNull(10_000L) {
+                wsOpenDeferred.await()
+            } ?: throw IllegalStateException("Délai d'ouverture WebSocket Simli dépassé")
+            ws
+        }
 
         val pcObserver = object : PeerConnection.Observer {
             override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
@@ -674,11 +795,23 @@ class SimliVideoAvatarManager(context: Context) {
 
             override fun onIceCandidate(candidate: IceCandidate?) {
                 val sdp = candidate?.sdp ?: return
-                if ((sdp.contains("typ srflx", ignoreCase = true) || sdp.contains("typ relay", ignoreCase = true)) && !iceCompleteDeferred.isCompleted) {
-                    scope.launch {
-                        delay(15L)
-                        if (!iceCompleteDeferred.isCompleted) {
-                            iceCompleteDeferred.complete(true)
+                if (iceCompleteDeferred.isCompleted) return
+                when {
+                    sdp.contains("typ relay", ignoreCase = true) -> {
+                        scope.launch {
+                            delay(120L)
+                            if (!iceCompleteDeferred.isCompleted) {
+                                iceCompleteDeferred.complete(true)
+                            }
+                        }
+                    }
+                    sdp.contains("typ srflx", ignoreCase = true) -> {
+                        val srflxGraceMs = if (hasTurnServer) 550L else 180L
+                        scope.launch {
+                            delay(srflxGraceMs)
+                            if (!iceCompleteDeferred.isCompleted) {
+                                iceCompleteDeferred.complete(true)
+                            }
                         }
                     }
                 }
@@ -790,126 +923,20 @@ class SimliVideoAvatarManager(context: Context) {
         )
         setLocalDeferred.await()
 
-        // Attendre la collecte ICE (STUN/TURN) jusqu'à 400ms pour un démarrage en moins de 0.75s
-        withTimeoutOrNull(400L) {
+        // Attendre la collecte ICE (STUN/TURN) en parallèle de l'ouverture WebSocket
+        withTimeoutOrNull(2_800L) {
             iceCompleteDeferred.await()
         }
         val finalOffer = pc.localDescription ?: rawOffer
 
-        val encodedToken = URLEncoder.encode(sessionToken, "UTF-8")
-        val wsUrl = "$SIMLI_WS_BASE/compose/webrtc/p2p?session_token=$encodedToken"
-        val wsReq = Request.Builder().url(wsUrl).build()
-
-        val ws = wsClient.newWebSocket(
-            wsReq,
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (!wsOpenDeferred.isCompleted) {
-                        wsOpenDeferred.complete(true)
-                    }
-                    val offerPayload = buildJsonObject {
-                        put("sdp", finalOffer.description)
-                        put("type", "offer")
-                    }.toString()
-                    webSocket.send(offerPayload)
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    val trimmed = text.trim()
-                    when {
-                        trimmed == "START" -> {
-                            isReadyForAudio.set(true)
-                            // 160ms de silence initial (16kHz * 2 octets * 0.16s) pour amorcer le flux vidéo WebRTC
-                            try {
-                                webSocket.send(ByteString.of(*ByteArray(5120)))
-                                lastAudioSentToSimliAtMs = System.currentTimeMillis()
-                            } catch (_: Throwable) {}
-                            updateLiveReadiness()
-                            mediaWatchdogJob?.cancel()
-                            mediaWatchdogJob = scope.launch {
-                                delay(10_000L)
-                                if (isActive.get() && !hasFirstVideoFrame.get()) {
-                                    Log.w(TAG, "Aucune image vidéo WebRTC Simli reçue après 10s -> reconnexion automatique")
-                                    scheduleAutoReconnect("Aucune image après 10s")
-                                }
-                            }
-                        }
-                        trimmed == "SPEAK" -> {
-                            avatarSpeakStartedAtMs = System.currentTimeMillis()
-                            _isAvatarSpeaking.value = true
-                            startSpeakStateWatchdog()
-                        }
-                        trimmed == "SILENT" -> {
-                            speakStateWatchdogJob?.cancel()
-                            expectedSimliPlaybackEndAtMs = 0L
-                            _isAvatarSpeaking.value = false
-                        }
-                        trimmed == "ACK" -> {}
-                        trimmed.startsWith("ENDFRAME") -> {
-                            speakStateWatchdogJob?.cancel()
-                            expectedSimliPlaybackEndAtMs = 0L
-                            _isAvatarSpeaking.value = false
-                        }
-                        trimmed == "STOP" || trimmed == "CLOSING" -> {
-                            speakStateWatchdogJob?.cancel()
-                            expectedSimliPlaybackEndAtMs = 0L
-                            _isAvatarSpeaking.value = false
-                            isReadyForAudio.set(false)
-                            if (isActive.get()) {
-                                scheduleAutoReconnect("Message serveur Simli : $trimmed")
-                            }
-                        }
-                        trimmed.startsWith("{") -> {
-                            try {
-                                val obj = jsonParser.parseToJsonElement(trimmed).jsonObject
-                                val msgType = obj["type"]?.jsonPrimitive?.contentOrNull
-                                val sdpStr = obj["sdp"]?.jsonPrimitive?.contentOrNull
-                                if (msgType.equals("answer", ignoreCase = true) && !sdpStr.isNullOrBlank()) {
-                                    if (!answerDeferred.isCompleted) {
-                                        answerDeferred.complete(
-                                            SessionDescription(SessionDescription.Type.ANSWER, sdpStr)
-                                        )
-                                    }
-                                }
-                                val errDetail = obj["error"]?.jsonPrimitive?.contentOrNull
-                                    ?: obj["detail"]?.jsonPrimitive?.contentOrNull
-                                if (!errDetail.isNullOrBlank()) {
-                                    Log.w(TAG, "Simli WS error: $errDetail")
-                                    if (!answerDeferred.isCompleted) {
-                                        answerDeferred.completeExceptionally(IllegalStateException(errDetail))
-                                    }
-                                }
-                            } catch (t: Throwable) {
-                                Log.w(TAG, "Parsing Simli JSON: ${t.message}")
-                            }
-                        }
-                    }
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    Log.w(TAG, "Simli WebSocket failure: ${t.message}")
-                    val duringSetup = !answerDeferred.isCompleted
-                    if (!wsOpenDeferred.isCompleted) wsOpenDeferred.completeExceptionally(t)
-                    if (!answerDeferred.isCompleted) answerDeferred.completeExceptionally(t)
-                    isReadyForAudio.set(false)
-                    if (!duringSetup && isActive.get() && _state.value != SimliAvatarState.KEY_MISSING) {
-                        scheduleAutoReconnect("WebSocket Simli coupé : ${t.message}")
-                    }
-                }
-
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    isReadyForAudio.set(false)
-                    if (isActive.get() && answerDeferred.isCompleted) {
-                        scheduleAutoReconnect("WebSocket Simli fermé ($code)")
-                    }
-                }
-            }
-        )
-        webSocket = ws
-
-        withTimeoutOrNull(10_000L) {
-            wsOpenDeferred.await()
-        } ?: throw IllegalStateException("Délai d'ouverture WebSocket Simli dépassé")
+        val ws = wsDeferred.await()
+        val offerPayload = buildJsonObject {
+            put("sdp", finalOffer.description)
+            put("type", "offer")
+        }.toString()
+        if (!ws.send(offerPayload)) {
+            throw IllegalStateException("Échec envoi offre WebRTC Simli")
+        }
 
         val remoteAnswer = withTimeoutOrNull(10_000L) {
             answerDeferred.await()
@@ -931,41 +958,43 @@ class SimliVideoAvatarManager(context: Context) {
     }
 
     private fun ensureWebRtcInitialized() {
-        if (!peerFactoryInitialized) {
-            synchronized(SimliVideoAvatarManager::class.java) {
-                if (!peerFactoryInitialized) {
-                    val options = PeerConnectionFactory.InitializationOptions.builder(appContext)
-                        .setEnableInternalTracer(false)
-                        .createInitializationOptions()
-                    PeerConnectionFactory.initialize(options)
-                    peerFactoryInitialized = true
+        synchronized(webrtcInitLock) {
+            if (!peerFactoryInitialized) {
+                synchronized(SimliVideoAvatarManager::class.java) {
+                    if (!peerFactoryInitialized) {
+                        val options = PeerConnectionFactory.InitializationOptions.builder(appContext)
+                            .setEnableInternalTracer(false)
+                            .createInitializationOptions()
+                        PeerConnectionFactory.initialize(options)
+                        peerFactoryInitialized = true
+                    }
                 }
             }
-        }
-        if (eglBase == null) {
-            eglBase = EglBase.create(null, EglBase.CONFIG_RGBA)
-        }
-        val eglCtx = eglBase!!.eglBaseContext
-        if (audioDeviceModule == null) {
-            val builder = JavaAudioDeviceModule.builder(appContext)
-                .setUseHardwareAcousticEchoCanceler(false)
-                .setUseHardwareNoiseSuppressor(false)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                builder.setAudioAttributes(
-                    android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
+            if (eglBase == null) {
+                eglBase = EglBase.create(null, EglBase.CONFIG_RGBA)
             }
-            audioDeviceModule = builder.createAudioDeviceModule()
-        }
-        if (peerConnectionFactory == null) {
-            peerConnectionFactory = PeerConnectionFactory.builder()
-                .setAudioDeviceModule(audioDeviceModule)
-                .setVideoDecoderFactory(SoftwareFirstVideoDecoderFactory(eglCtx))
-                .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
-                .createPeerConnectionFactory()
+            val eglCtx = eglBase!!.eglBaseContext
+            if (audioDeviceModule == null) {
+                val builder = JavaAudioDeviceModule.builder(appContext)
+                    .setUseHardwareAcousticEchoCanceler(false)
+                    .setUseHardwareNoiseSuppressor(false)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    builder.setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                }
+                audioDeviceModule = builder.createAudioDeviceModule()
+            }
+            if (peerConnectionFactory == null) {
+                peerConnectionFactory = PeerConnectionFactory.builder()
+                    .setAudioDeviceModule(audioDeviceModule)
+                    .setVideoDecoderFactory(SoftwareFirstVideoDecoderFactory(eglCtx))
+                    .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
+                    .createPeerConnectionFactory()
+            }
         }
     }
 

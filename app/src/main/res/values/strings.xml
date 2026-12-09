@@ -27,4 +27,9 @@
     <string name="video_call_simli_connecting">Connexion avatar vidéo en direct...</string>
     <string name="video_call_simli_live">Sara en direct</string>
     <string name="video_call_simli_key_needed">Ajoutez SIMLI_API_KEY dans Secrets pour activer l\'avatar vidéo en direct.</string>
+    <string name="video_call_btn_mic">Micro</string>
+    <string name="video_call_btn_camera">Caméra</string>
+    <string name="video_call_btn_end">Fin</string>
+    <string name="video_call_btn_torch">Torche</string>
+    <string name="video_call_btn_speak">Parler</string>
 </resources>
