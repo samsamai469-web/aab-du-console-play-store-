@@ -159,4 +159,66 @@ class FirebaseAiErrorAndInitTest {
         assertEquals(SearchNeedLevel.NONE, decision.level)
         assertFalse(decision.isSearchNeeded)
     }
+
+    @Test
+    fun apiKeyManager_supportsPoolOfTenKeysAndFailoverCooldownRotation() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = ApiKeyManager(context)
+        manager.clearGeminiApiKey()
+        manager.clearGeminiBackupApiKeys()
+        ApiKeyManager.clearGeminiKeyCooldowns()
+
+        val primary = "AIzaPrimaryKey01"
+        val backupKeys = (2..12).map { idx -> "AIzaBackupKey${idx.toString().padStart(2, '0')}" }
+        // Inclut aussi des doublons et placeholders à ignorer
+        val rawPoolWithPlaceholders = listOf("MY_GEMINI_API_KEY", primary) + backupKeys
+
+        manager.saveGeminiApiKey(primary)
+        manager.saveGeminiBackupApiKeys(rawPoolWithPlaceholders)
+
+        val pool = manager.getGeminiApiKeyPool()
+        assertEquals(10, pool.size)
+        assertEquals(10, manager.getGeminiKeyPoolCount())
+        assertEquals(primary, pool.first())
+        assertEquals("AIzaBackupKey10", pool.last())
+        assertFalse(pool.contains("MY_GEMINI_API_KEY"))
+
+        // Par défaut, la clé active est la première clé saine
+        assertEquals(primary, manager.getActiveGeminiApiKey())
+
+        // Si la clé #1 atteint un quota 429, on bascule sur la clé #2
+        ApiKeyManager.markGeminiKeyFailure(primary, httpCode = 429, apiStatus = "RESOURCE_EXHAUSTED")
+        assertEquals("AIzaBackupKey02", manager.getActiveGeminiApiKey())
+
+        // Si la clé #2 échoue aussi (403), on bascule sur la clé #3
+        ApiKeyManager.markGeminiKeyFailure("AIzaBackupKey02", httpCode = 403, apiStatus = "PERMISSION_DENIED")
+        val candidates = ApiKeyManager.getOrderedGeminiCandidateKeys(preferredKey = primary, context = context)
+        assertEquals("AIzaBackupKey03", candidates.first())
+        assertFalse(candidates.contains(primary))
+        assertFalse(candidates.contains("AIzaBackupKey02"))
+        assertEquals(8, candidates.size)
+
+        // Réinitialisation d'une clé après succès ou nettoyage
+        ApiKeyManager.markGeminiKeySuccess(primary)
+        assertEquals(primary, manager.getActiveGeminiApiKey())
+
+        ApiKeyManager.clearGeminiKeyCooldowns()
+        manager.clearGeminiApiKey()
+        manager.clearGeminiBackupApiKeys()
+    }
+
+    @Test
+    fun directClient_identifiesKeyFailoverEligibleErrorsAccurately() {
+        val quotaError = GeminiApiHttpException(429, "RESOURCE_EXHAUSTED", "Quota exceeded", null)
+        val authError = GeminiApiHttpException(403, "PERMISSION_DENIED", "API key not valid", null)
+        val badKey400 = GeminiApiHttpException(400, "INVALID_ARGUMENT", "API key expired. Please renew the API key.", null)
+        val nonKey400 = GeminiApiHttpException(400, "INVALID_ARGUMENT", "Malformed content payload", null)
+        val overload503 = GeminiApiHttpException(503, "UNAVAILABLE", "Model overloaded", null)
+
+        assertTrue(com.example.data.remote.GoogleGeminiDirectClient.isKeyFailoverEligible(quotaError))
+        assertTrue(com.example.data.remote.GoogleGeminiDirectClient.isKeyFailoverEligible(authError))
+        assertTrue(com.example.data.remote.GoogleGeminiDirectClient.isKeyFailoverEligible(badKey400))
+        assertFalse(com.example.data.remote.GoogleGeminiDirectClient.isKeyFailoverEligible(nonKey400))
+        assertFalse(com.example.data.remote.GoogleGeminiDirectClient.isKeyFailoverEligible(overload503))
+    }
 }

@@ -47,23 +47,16 @@ class ApiKeyManager(context: Context) {
     }
 
     fun getActiveGeminiApiKey(): String {
-        val customKey = prefs.getString(KEY_CUSTOM_GEMINI_API_KEY, null)?.trim()
-        if (!customKey.isNullOrBlank() && customKey != "MY_GEMINI_API_KEY") {
-            return customKey
-        }
-        val buildKey = readBuildConfigGeminiKey()
-        if (buildKey.isNotBlank()) {
-            return buildKey
-        }
-        if (cachedServerGeminiKey.isNotBlank() && cachedServerGeminiKey != "MY_GEMINI_API_KEY") {
-            return cachedServerGeminiKey
-        }
-        val savedServerGemini = prefs.getString(KEY_SERVER_GEMINI_API_KEY, null)?.trim().orEmpty()
-        if (savedServerGemini.isNotBlank() && savedServerGemini != "MY_GEMINI_API_KEY") {
-            cachedServerGeminiKey = savedServerGemini
-            return savedServerGemini
-        }
-        return ""
+        val candidates = getOrderedGeminiCandidateKeys(context = appContext)
+        return candidates.firstOrNull().orEmpty()
+    }
+
+    fun getGeminiApiKeyPool(): List<String> {
+        return resolveGeminiApiKeyPool(appContext)
+    }
+
+    fun getGeminiKeyPoolCount(): Int {
+        return resolveGeminiApiKeyPool(appContext).size
     }
 
     fun isGeminiConfigured(): Boolean {
@@ -72,9 +65,10 @@ class ApiKeyManager(context: Context) {
 
     fun getGeminiKeySource(): ApiKeySource {
         val customKey = prefs.getString(KEY_CUSTOM_GEMINI_API_KEY, null)?.trim()
+        val hasCustomBackup = getSavedCustomGeminiBackupKeys().isNotEmpty()
         return when {
-            !customKey.isNullOrBlank() && customKey != "MY_GEMINI_API_KEY" -> ApiKeySource.USER_CUSTOM
-            readBuildConfigGeminiKey().isNotBlank() -> ApiKeySource.SYSTEM_ENV
+            (!customKey.isNullOrBlank() && customKey != "MY_GEMINI_API_KEY") || hasCustomBackup -> ApiKeySource.USER_CUSTOM
+            readBuildConfigGeminiKey().isNotBlank() || readBuildConfigBackupGeminiKeys().isNotEmpty() -> ApiKeySource.SYSTEM_ENV
             else -> ApiKeySource.NONE
         }
     }
@@ -85,7 +79,8 @@ class ApiKeyManager(context: Context) {
             clearGeminiApiKey()
         } else {
             prefs.edit().putString(KEY_CUSTOM_GEMINI_API_KEY, clean).apply()
-            _geminiKeyFlow.value = clean
+            keyCooldowns.remove(clean)
+            _geminiKeyFlow.value = getActiveGeminiApiKey()
         }
     }
 
@@ -94,12 +89,44 @@ class ApiKeyManager(context: Context) {
         _geminiKeyFlow.value = getActiveGeminiApiKey()
     }
 
+    fun saveGeminiBackupApiKeys(keys: List<String>) {
+        val cleaned = keys
+            .flatMap { parseKeyList(it) }
+            .distinct()
+            .take(MAX_GEMINI_KEY_POOL_SIZE)
+        if (cleaned.isEmpty()) {
+            clearGeminiBackupApiKeys()
+        } else {
+            prefs.edit().putString(KEY_CUSTOM_GEMINI_BACKUP_KEYS, cleaned.joinToString(",")).apply()
+            cleaned.forEach { keyCooldowns.remove(it) }
+            _geminiKeyFlow.value = getActiveGeminiApiKey()
+            _geminiLiveKeyFlow.value = getActiveGeminiLiveApiKey()
+        }
+    }
+
+    fun saveGeminiBackupApiKeysRaw(rawKeys: String) {
+        saveGeminiBackupApiKeys(parseKeyList(rawKeys))
+    }
+
+    fun getSavedCustomGeminiBackupKeys(): List<String> {
+        val raw = prefs.getString(KEY_CUSTOM_GEMINI_BACKUP_KEYS, null)
+        return parseKeyList(raw)
+    }
+
+    fun clearGeminiBackupApiKeys() {
+        prefs.edit().remove(KEY_CUSTOM_GEMINI_BACKUP_KEYS).apply()
+        _geminiKeyFlow.value = getActiveGeminiApiKey()
+        _geminiLiveKeyFlow.value = getActiveGeminiLiveApiKey()
+    }
+
     fun getActiveGeminiLiveApiKey(): String {
-        val customLiveKey = prefs.getString(KEY_CUSTOM_GEMINI_LIVE_API_KEY, null)?.trim()
-        if (!customLiveKey.isNullOrBlank() && customLiveKey != "MY_GEMINI_API_KEY") {
+        val customLiveKey = cleanValidGeminiKey(prefs.getString(KEY_CUSTOM_GEMINI_LIVE_API_KEY, null))
+        if (customLiveKey.isNotBlank() && !isKeyInCooldown(customLiveKey)) {
             return customLiveKey
         }
-        return getActiveGeminiApiKey()
+        val activePoolKey = getActiveGeminiApiKey()
+        if (activePoolKey.isNotBlank()) return activePoolKey
+        return customLiveKey
     }
 
     fun getSavedCustomGeminiLiveKey(): String? {
@@ -117,6 +144,7 @@ class ApiKeyManager(context: Context) {
             clearGeminiLiveApiKey()
         } else {
             prefs.edit().putString(KEY_CUSTOM_GEMINI_LIVE_API_KEY, clean).apply()
+            keyCooldowns.remove(clean)
             _geminiLiveKeyFlow.value = clean
         }
     }
@@ -210,12 +238,18 @@ class ApiKeyManager(context: Context) {
     companion object {
         private const val PREFS_NAME = "sam_ai_api_keys"
         private const val KEY_CUSTOM_GEMINI_API_KEY = "custom_gemini_api_key"
+        private const val KEY_CUSTOM_GEMINI_BACKUP_KEYS = "custom_gemini_backup_keys"
         private const val KEY_CUSTOM_GEMINI_LIVE_API_KEY = "custom_gemini_live_api_key"
         private const val KEY_CUSTOM_OPENAI_API_KEY = "custom_openai_api_key"
         private const val KEY_SERVER_OPENAI_API_KEY = "server_openai_api_key"
         private const val KEY_SERVER_GEMINI_API_KEY = "server_gemini_api_key"
         private const val KEY_CUSTOM_HUGGINGFACE_API_KEY = "custom_huggingface_api_key"
         private const val KEY_CUSTOM_HF_MOORE_MODEL = "custom_hf_moore_model"
+
+        const val MAX_GEMINI_KEY_POOL_SIZE = 10
+        private const val QUOTA_COOLDOWN_MS = 90_000L
+        private const val AUTH_ERROR_COOLDOWN_MS = 900_000L
+        private val keyCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
         private const val SERVER_CONFIG_URL =
             "https://firestore.googleapis.com/v1/projects/sam-traduction/databases/(default)/documents/app_config/server_ai_config"
@@ -376,12 +410,30 @@ class ApiKeyManager(context: Context) {
                 .trim()
             if (cleaned.isBlank() ||
                 cleaned == "MY_GEMINI_API_KEY" ||
+                cleaned == "MY_GEMINI_BACKUP_API_KEYS" ||
                 cleaned.equals("null", ignoreCase = true) ||
                 cleaned.equals("undefined", ignoreCase = true)
             ) {
                 return ""
             }
             return cleaned
+        }
+
+        internal fun parseKeyList(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(',', ';', '\n', '\r', ' ')
+                .map { cleanValidGeminiKey(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+        }
+
+        private fun readBuildConfigFieldSafe(fieldName: String): String {
+            return try {
+                val field = BuildConfig::class.java.getField(fieldName)
+                (field.get(null) as? String).orEmpty()
+            } catch (_: Throwable) {
+                ""
+            }
         }
 
         fun readBuildConfigGeminiKey(): String {
@@ -399,32 +451,105 @@ class ApiKeyManager(context: Context) {
             }
         }
 
-        fun resolveGeminiApiKey(context: Context? = sharedAppContext): String {
+        fun readBuildConfigBackupGeminiKeys(): List<String> {
+            val collected = mutableListOf<String>()
+            for (idx in 2..MAX_GEMINI_KEY_POOL_SIZE) {
+                val key = cleanValidGeminiKey(readBuildConfigFieldSafe("GEMINI_API_KEY_$idx"))
+                if (key.isNotBlank()) collected.add(key)
+            }
+            collected.addAll(parseKeyList(readBuildConfigFieldSafe("GEMINI_BACKUP_API_KEYS")))
+            collected.addAll(parseKeyList(readBuildConfigFieldSafe("ENV_GEMINI_BACKUP_API_KEYS")))
+            return collected.distinct()
+        }
+
+        fun resolveGeminiApiKeyPool(context: Context? = sharedAppContext): List<String> {
             val ctx = context ?: sharedAppContext
+            val pool = LinkedHashSet<String>()
+
             if (ctx != null) {
                 try {
                     val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     val customKey = cleanValidGeminiKey(prefs.getString(KEY_CUSTOM_GEMINI_API_KEY, null))
                     if (customKey.isNotBlank()) {
-                        return customKey
+                        pool.add(customKey)
                     }
+                    pool.addAll(parseKeyList(prefs.getString(KEY_CUSTOM_GEMINI_BACKUP_KEYS, null)))
                 } catch (_: Throwable) {}
             }
+
             val buildKey = readBuildConfigGeminiKey()
-            if (buildKey.isNotBlank()) return buildKey
+            if (buildKey.isNotBlank()) pool.add(buildKey)
+            pool.addAll(readBuildConfigBackupGeminiKeys())
+
             val cachedKey = cleanValidGeminiKey(cachedServerGeminiKey)
-            if (cachedKey.isNotBlank()) return cachedKey
+            if (cachedKey.isNotBlank()) pool.add(cachedKey)
+
             if (ctx != null) {
                 try {
                     val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     val savedServer = cleanValidGeminiKey(prefs.getString(KEY_SERVER_GEMINI_API_KEY, null))
                     if (savedServer.isNotBlank()) {
                         cachedServerGeminiKey = savedServer
-                        return savedServer
+                        pool.add(savedServer)
                     }
                 } catch (_: Throwable) {}
             }
-            return ""
+
+            return pool.take(MAX_GEMINI_KEY_POOL_SIZE)
+        }
+
+        fun isKeyInCooldown(apiKey: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+            val until = keyCooldowns[apiKey] ?: return false
+            if (until <= nowMs) {
+                keyCooldowns.remove(apiKey)
+                return false
+            }
+            return true
+        }
+
+        fun markGeminiKeyFailure(apiKey: String, httpCode: Int? = null, apiStatus: String? = null) {
+            val clean = cleanValidGeminiKey(apiKey)
+            if (clean.isBlank()) return
+            val isQuota = httpCode == 429 || apiStatus.equals("RESOURCE_EXHAUSTED", ignoreCase = true)
+            val durationMs = if (isQuota) QUOTA_COOLDOWN_MS else AUTH_ERROR_COOLDOWN_MS
+            keyCooldowns[clean] = System.currentTimeMillis() + durationMs
+        }
+
+        fun markGeminiKeySuccess(apiKey: String) {
+            val clean = cleanValidGeminiKey(apiKey)
+            if (clean.isNotBlank()) {
+                keyCooldowns.remove(clean)
+            }
+        }
+
+        fun clearGeminiKeyCooldowns() {
+            keyCooldowns.clear()
+        }
+
+        fun getOrderedGeminiCandidateKeys(
+            preferredKey: String? = null,
+            context: Context? = sharedAppContext
+        ): List<String> {
+            val nowMs = System.currentTimeMillis()
+            val combined = LinkedHashSet<String>()
+            val cleanPreferred = cleanValidGeminiKey(preferredKey)
+            if (cleanPreferred.isNotBlank()) {
+                combined.add(cleanPreferred)
+            }
+            combined.addAll(resolveGeminiApiKeyPool(context))
+            val allKeys = combined.take(MAX_GEMINI_KEY_POOL_SIZE)
+            if (allKeys.isEmpty()) return emptyList()
+
+            val healthy = allKeys.filter { !isKeyInCooldown(it, nowMs) }
+            if (healthy.isNotEmpty()) return healthy
+
+            // Si toutes les clés sont en pause temporaire, réessayer celle dont la pause expire le plus tôt
+            val earliestRecovery = allKeys.minByOrNull { keyCooldowns[it] ?: 0L }
+            return listOfNotNull(earliestRecovery)
+        }
+
+        fun resolveGeminiApiKey(context: Context? = sharedAppContext): String {
+            return getOrderedGeminiCandidateKeys(context = context).firstOrNull().orEmpty()
         }
 
         fun forceRefreshOpenAiKeyFromServer(): String = ""

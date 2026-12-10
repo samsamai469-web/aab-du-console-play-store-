@@ -480,6 +480,24 @@ object GoogleGeminiDirectClient {
         })
     }
 
+    internal fun isKeyFailoverEligible(error: Throwable): Boolean {
+        if (error !is GeminiApiHttpException) return false
+        return when (error.httpCode) {
+            429, 401, 403 -> true
+            400 -> {
+                val msg = error.serverMessage?.lowercase().orEmpty()
+                msg.contains("api key") || msg.contains("api_key") || msg.contains("key expired") || msg.contains("key not valid")
+            }
+            else -> false
+        }
+    }
+
+    private fun resolveCandidateKeys(apiKey: String): List<String> {
+        val validKey = requireValidApiKey(apiKey)
+        val candidates = com.example.data.local.ApiKeyManager.getOrderedGeminiCandidateKeys(preferredKey = validKey)
+        return candidates.ifEmpty { listOf(validKey) }
+    }
+
     suspend fun generateContent(
         apiKey: String,
         model: String,
@@ -492,7 +510,7 @@ object GoogleGeminiDirectClient {
         speechConfig: DirectSpeechConfig? = null,
         minimizeThinking: Boolean = false
     ): DirectGenerationResult = withContext(Dispatchers.IO) {
-        val validKey = requireValidApiKey(apiKey)
+        val candidateKeys = resolveCandidateKeys(apiKey)
         val payload = buildRequestJson(
             contents = contents,
             systemInstruction = systemInstruction,
@@ -504,26 +522,52 @@ object GoogleGeminiDirectClient {
             model = model,
             minimizeThinking = minimizeThinking
         )
-        val request = Request.Builder()
-            .url("$REST_BASE/$model:generateContent")
-            .header("x-goog-api-key", validKey)
-            .header("Content-Type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
 
-        val call = restClient.newCall(request)
-        call.awaitResponse().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw parseHttpError(response.code, bodyStr)
+        var lastError: Throwable? = null
+        for ((index, keyToUse) in candidateKeys.withIndex()) {
+            val request = Request.Builder()
+                .url("$REST_BASE/$model:generateContent")
+                .header("x-goog-api-key", keyToUse)
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            try {
+                val call = restClient.newCall(request)
+                val result = call.awaitResponse().use { response ->
+                    val bodyStr = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw parseHttpError(response.code, bodyStr)
+                    }
+                    val parsed = parseCandidateChunk(bodyStr)
+                    DirectGenerationResult(
+                        text = parsed.text,
+                        audioChunks = parsed.audioChunks,
+                        sources = parsed.sources
+                    )
+                }
+                com.example.data.local.ApiKeyManager.markGeminiKeySuccess(keyToUse)
+                return@withContext result
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                if (isKeyFailoverEligible(t)) {
+                    val httpErr = t as? GeminiApiHttpException
+                    com.example.data.local.ApiKeyManager.markGeminiKeyFailure(
+                        apiKey = keyToUse,
+                        httpCode = httpErr?.httpCode,
+                        apiStatus = httpErr?.apiStatus
+                    )
+                    if (index < candidateKeys.lastIndex) {
+                        Log.w(TAG, "Clé Gemini #${index + 1} en limite/erreur (${httpErr?.httpCode}), bascule vers clé suivante (${index + 2}/${candidateKeys.size})")
+                        continue
+                    }
+                }
+                throw t
             }
-            val parsed = parseCandidateChunk(bodyStr)
-            DirectGenerationResult(
-                text = parsed.text,
-                audioChunks = parsed.audioChunks,
-                sources = parsed.sources
-            )
         }
+        throw (lastError ?: MissingGeminiApiKeyException())
     }
 
     suspend fun streamGenerateContent(
@@ -539,7 +583,7 @@ object GoogleGeminiDirectClient {
         minimizeThinking: Boolean = false,
         onChunk: suspend (DirectStreamChunk) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val validKey = requireValidApiKey(apiKey)
+        val candidateKeys = resolveCandidateKeys(apiKey)
         val payload = buildRequestJson(
             contents = contents,
             systemInstruction = systemInstruction,
@@ -551,68 +595,95 @@ object GoogleGeminiDirectClient {
             model = model,
             minimizeThinking = minimizeThinking
         )
-        val request = Request.Builder()
-            .url("$REST_BASE/$model:streamGenerateContent?alt=sse")
-            .header("x-goog-api-key", validKey)
-            .header("Accept", "text/event-stream")
-            .header("Content-Type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
 
-        val call = restClient.newCall(request)
-        val streamJobHandle = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
-            if (cause != null) {
-                try {
-                    call.cancel()
-                } catch (_: Throwable) {}
-            }
-        }
-        try {
-            call.awaitResponse().use { response ->
-                if (!response.isSuccessful) {
-                    val errBody = try { response.body?.string() } catch (_: Throwable) { null }
-                    throw parseHttpError(response.code, errBody)
+        var lastError: Throwable? = null
+        for ((index, keyToUse) in candidateKeys.withIndex()) {
+            var hasEmittedChunk = false
+            val request = Request.Builder()
+                .url("$REST_BASE/$model:streamGenerateContent?alt=sse")
+                .header("x-goog-api-key", keyToUse)
+                .header("Accept", "text/event-stream")
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            val call = restClient.newCall(request)
+            val streamJobHandle = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    try {
+                        call.cancel()
+                    } catch (_: Throwable) {}
                 }
-                val source = response.body?.source()
-                    ?: throw IOException("Réponse streaming vide du serveur Google Gemini.")
-
-                val dataBuffer = StringBuilder()
-                while (true) {
-                    val line = source.readUtf8Line() ?: break
-                when {
-                    line.startsWith("data:") -> {
-                        val contentPart = line.removePrefix("data:").trimStart()
-                        if (contentPart == "[DONE]") continue
-                        if (dataBuffer.isNotEmpty()) dataBuffer.append('\n')
-                        dataBuffer.append(contentPart)
+            }
+            try {
+                call.awaitResponse().use { response ->
+                    if (!response.isSuccessful) {
+                        val errBody = try { response.body?.string() } catch (_: Throwable) { null }
+                        throw parseHttpError(response.code, errBody)
                     }
-                    line.isBlank() -> {
-                        if (dataBuffer.isNotEmpty()) {
-                            val eventPayload = dataBuffer.toString().trim()
-                            dataBuffer.setLength(0)
-                            if (eventPayload.isNotEmpty() && eventPayload != "[DONE]") {
-                                val parsed = parseCandidateChunk(eventPayload)
-                                if (parsed.text.isNotEmpty() || parsed.audioChunks.isNotEmpty() || parsed.sources.isNotEmpty()) {
-                                    onChunk(parsed)
+                    val source = response.body?.source()
+                        ?: throw IOException("Réponse streaming vide du serveur Google Gemini.")
+
+                    val dataBuffer = StringBuilder()
+                    while (true) {
+                        val line = source.readUtf8Line() ?: break
+                        when {
+                            line.startsWith("data:") -> {
+                                val contentPart = line.removePrefix("data:").trimStart()
+                                if (contentPart == "[DONE]") continue
+                                if (dataBuffer.isNotEmpty()) dataBuffer.append('\n')
+                                dataBuffer.append(contentPart)
+                            }
+                            line.isBlank() -> {
+                                if (dataBuffer.isNotEmpty()) {
+                                    val eventPayload = dataBuffer.toString().trim()
+                                    dataBuffer.setLength(0)
+                                    if (eventPayload.isNotEmpty() && eventPayload != "[DONE]") {
+                                        val parsed = parseCandidateChunk(eventPayload)
+                                        if (parsed.text.isNotEmpty() || parsed.audioChunks.isNotEmpty() || parsed.sources.isNotEmpty()) {
+                                            hasEmittedChunk = true
+                                            onChunk(parsed)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
-            if (dataBuffer.isNotEmpty()) {
-                val eventPayload = dataBuffer.toString().trim()
-                if (eventPayload.isNotEmpty() && eventPayload != "[DONE]") {
-                    val parsed = parseCandidateChunk(eventPayload)
-                    if (parsed.text.isNotEmpty() || parsed.audioChunks.isNotEmpty() || parsed.sources.isNotEmpty()) {
-                        onChunk(parsed)
+                    if (dataBuffer.isNotEmpty()) {
+                        val eventPayload = dataBuffer.toString().trim()
+                        if (eventPayload.isNotEmpty() && eventPayload != "[DONE]") {
+                            val parsed = parseCandidateChunk(eventPayload)
+                            if (parsed.text.isNotEmpty() || parsed.audioChunks.isNotEmpty() || parsed.sources.isNotEmpty()) {
+                                hasEmittedChunk = true
+                                onChunk(parsed)
+                            }
+                        }
                     }
                 }
+                com.example.data.local.ApiKeyManager.markGeminiKeySuccess(keyToUse)
+                return@withContext
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                if (!hasEmittedChunk && isKeyFailoverEligible(t)) {
+                    val httpErr = t as? GeminiApiHttpException
+                    com.example.data.local.ApiKeyManager.markGeminiKeyFailure(
+                        apiKey = keyToUse,
+                        httpCode = httpErr?.httpCode,
+                        apiStatus = httpErr?.apiStatus
+                    )
+                    if (index < candidateKeys.lastIndex) {
+                        Log.w(TAG, "Clé Gemini stream #${index + 1} en limite/erreur (${httpErr?.httpCode}), bascule vers clé suivante (${index + 2}/${candidateKeys.size})")
+                        continue
+                    }
+                }
+                throw t
+            } finally {
+                streamJobHandle?.dispose()
             }
-            }
-        } finally {
-            streamJobHandle?.dispose()
         }
+        throw (lastError ?: MissingGeminiApiKeyException())
     }
 
     suspend fun connectLiveSession(
@@ -623,7 +694,50 @@ object GoogleGeminiDirectClient {
         enableGoogleSearch: Boolean = false,
         setupTimeoutMs: Long = 8_000L
     ): DirectGeminiLiveSession = withContext(Dispatchers.IO) {
-        val validKey = requireValidApiKey(apiKey)
+        val candidateKeys = resolveCandidateKeys(apiKey)
+        var lastError: Throwable? = null
+        for ((index, keyToUse) in candidateKeys.withIndex()) {
+            try {
+                val session = connectLiveSessionSingle(
+                    validKey = keyToUse,
+                    model = model,
+                    systemInstruction = systemInstruction,
+                    voiceName = voiceName,
+                    enableGoogleSearch = enableGoogleSearch,
+                    setupTimeoutMs = setupTimeoutMs
+                )
+                com.example.data.local.ApiKeyManager.markGeminiKeySuccess(keyToUse)
+                return@withContext session
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                lastError = t
+                if (isKeyFailoverEligible(t)) {
+                    val httpErr = t as? GeminiApiHttpException
+                    com.example.data.local.ApiKeyManager.markGeminiKeyFailure(
+                        apiKey = keyToUse,
+                        httpCode = httpErr?.httpCode,
+                        apiStatus = httpErr?.apiStatus
+                    )
+                    if (index < candidateKeys.lastIndex) {
+                        Log.w(TAG, "Clé Gemini Live #${index + 1} en limite/erreur (${httpErr?.httpCode}), bascule vers clé suivante (${index + 2}/${candidateKeys.size})")
+                        continue
+                    }
+                }
+                throw t
+            }
+        }
+        throw (lastError ?: MissingGeminiApiKeyException())
+    }
+
+    private suspend fun connectLiveSessionSingle(
+        validKey: String,
+        model: String,
+        systemInstruction: String,
+        voiceName: String = "Puck",
+        enableGoogleSearch: Boolean = false,
+        setupTimeoutMs: Long = 8_000L
+    ): DirectGeminiLiveSession = withContext(Dispatchers.IO) {
         val normalizedModel = if (model.startsWith("models/")) model else "models/$model"
         val encodedKey = URLEncoder.encode(validKey, "UTF-8")
         val wsUrl = "$LIVE_WS_BASE?key=$encodedKey"
@@ -717,9 +831,15 @@ object GoogleGeminiDirectClient {
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     sessionClosedState.set(true)
                     if (!setupReady.isCompleted) {
-                        setupReady.completeExceptionally(
-                            IOException("Connexion Live fermée ($code): $reason")
-                        )
+                        val lowerReason = reason.lowercase()
+                        val err: Throwable = when {
+                            lowerReason.contains("quota") || lowerReason.contains("resource_exhausted") || lowerReason.contains("exceeded") ->
+                                GeminiApiHttpException(429, "RESOURCE_EXHAUSTED", reason, null)
+                            code == 1008 || lowerReason.contains("api key") || lowerReason.contains("api_key") || lowerReason.contains("permission") || lowerReason.contains("key not valid") ->
+                                GeminiApiHttpException(403, "PERMISSION_DENIED", reason, null)
+                            else -> IOException("Connexion Live fermée ($code): $reason")
+                        }
+                        setupReady.completeExceptionally(err)
                     }
                     eventChannel.close()
                 }
