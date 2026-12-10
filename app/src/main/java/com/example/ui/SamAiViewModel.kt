@@ -125,17 +125,33 @@ class SamAiViewModel(
             if (savedProfile != null && savedProfile.isLoggedIn &&
                 !com.example.data.remote.FirebaseAuthService.isFakeOrPlaceholderEmail(savedProfile.email)
             ) {
-                savedProfile
+                val fbUser = try { com.example.data.remote.FirebaseAuthService.currentFirebaseUser } catch (_: Throwable) { null }
+                if (fbUser != null && fbUser.email?.equals(savedProfile.email, ignoreCase = true) == true && !savedProfile.isCloudSynced) {
+                    savedProfile.copy(isCloudSynced = true, userId = fbUser.uid).also {
+                        authSessionManager?.saveUserProfile(it)
+                    }
+                } else {
+                    savedProfile
+                }
             } else {
-                authSessionManager?.clearSession()
-                UserProfile(
-                    isLoggedIn = false,
-                    userId = "guest",
-                    name = "Invité",
-                    email = "",
-                    role = "user",
-                    provider = AuthProvider.GUEST
-                )
+                val recoveredFromFirebase = try {
+                    com.example.data.remote.FirebaseAuthService.restoreProfileFromFirebaseUser()
+                } catch (_: Throwable) {
+                    null
+                }
+                if (recoveredFromFirebase != null) {
+                    authSessionManager?.saveUserProfile(recoveredFromFirebase)
+                    recoveredFromFirebase
+                } else {
+                    UserProfile(
+                        isLoggedIn = false,
+                        userId = "guest",
+                        name = "Invité",
+                        email = "",
+                        role = "user",
+                        provider = AuthProvider.GUEST
+                    )
+                }
             }
         }
     )
@@ -143,6 +159,18 @@ class SamAiViewModel(
 
     private val _isLoggedIn = MutableStateFlow(_userProfile.value.isLoggedIn)
     val isLoggedIn = _isLoggedIn.asStateFlow()
+
+    private val _isFirebaseCloudConnected = MutableStateFlow(
+        try {
+            com.example.data.remote.FirebaseAuthService.currentFirebaseUser != null
+        } catch (_: Throwable) {
+            false
+        }
+    )
+    val isFirebaseCloudConnected = _isFirebaseCloudConnected.asStateFlow()
+
+    @Volatile
+    private var lastSilentGoogleSyncAttemptMs: Long = 0L
 
     val currentUserId: StateFlow<String> = _userProfile.map { profile ->
         if (!profile.isLoggedIn) {
@@ -167,8 +195,8 @@ class SamAiViewModel(
             if (!savedToken.isNullOrBlank() && SecurityUtils.verifyAdminToken(savedToken)) {
                 savedToken
             } else {
-                val profile = authSessionManager?.getSavedUserProfile()
-                if (profile != null && (profile.isAdmin || SecurityUtils.isSuperAdminEmail(profile.email))) {
+                val profile = _userProfile.value
+                if (profile.isLoggedIn && (profile.isAdmin || SecurityUtils.isSuperAdminEmail(profile.email))) {
                     val genToken = SecurityUtils.generateAdminToken(profile.email.ifBlank { SecurityUtils.PRIMARY_ADMIN_EMAIL })
                     authSessionManager?.saveAdminToken(genToken)
                     genToken
@@ -389,11 +417,11 @@ class SamAiViewModel(
      */
     private fun startAccountStatusVerification() {
         viewModelScope.launch(Dispatchers.IO) {
-            // Vérification immédiate au lancement
+            kotlinx.coroutines.delay(3_000L)
             checkAndEnforceFirebaseAccountStatus()
 
             while (true) {
-                kotlinx.coroutines.delay(15_000L) // Vérification toutes les 15 secondes
+                kotlinx.coroutines.delay(120_000L) // Vérification raisonnable toutes les 2 minutes
                 if (_isLoggedIn.value && _userProfile.value.isLoggedIn) {
                     checkAndEnforceFirebaseAccountStatus()
                 }
@@ -402,12 +430,17 @@ class SamAiViewModel(
     }
 
     private suspend fun checkAndEnforceFirebaseAccountStatus() {
+        refreshAdminSessionIfEligible()
         if (!_isLoggedIn.value || !_userProfile.value.isLoggedIn) return
         val currentEmail = _userProfile.value.email
-        val provider = _userProfile.value.provider
 
         // Vérifier si le compte est toujours actif auprès de Firebase
         val isStillActive = com.example.data.remote.FirebaseAuthService.verifyAccountStatusActive()
+        _isFirebaseCloudConnected.value = try {
+            com.example.data.remote.FirebaseAuthService.currentFirebaseUser != null
+        } catch (_: Throwable) {
+            false
+        }
         if (!isStillActive) {
             Log.w("SamAiViewModel", "Compte révoqué, désactivé ou supprimé dans Firebase Console pour: $currentEmail")
             auditLog(
@@ -578,6 +611,86 @@ class SamAiViewModel(
         }
     }
 
+    fun refreshAdminSessionIfEligible() {
+        val profile = _userProfile.value
+        val fbUser = try {
+            com.example.data.remote.FirebaseAuthService.currentFirebaseUser
+        } catch (_: Throwable) {
+            null
+        }
+        val isEligibleProfile = profile.isLoggedIn && (profile.isAdmin || SecurityUtils.isSuperAdminEmail(profile.email))
+        val isEligibleFirebase = fbUser != null && SecurityUtils.isSuperAdminEmail(fbUser.email) &&
+            (fbUser.isEmailVerified || fbUser.providerData.any { it.providerId == "google.com" })
+
+        if ((isEligibleProfile || isEligibleFirebase) && !SecurityUtils.verifyAdminToken(_adminAuthToken.value)) {
+            val adminEmail = (fbUser?.email ?: profile.email).ifBlank { SecurityUtils.PRIMARY_ADMIN_EMAIL }
+            val freshToken = SecurityUtils.generateAdminToken(adminEmail)
+            _adminAuthToken.value = freshToken
+            authSessionManager?.saveAdminToken(freshToken)
+        }
+    }
+
+    /**
+     * Synchronise l'état de session au retour sur l'application (onResume) :
+     * - Renouvelle le jeton admin si l'application est restée ouverte plus de 24h
+     * - Restaure la cohérence entre FirebaseAuth et le profil local
+     * - Tente une resynchronisation Google silencieuse si la session était uniquement locale
+     */
+    fun refreshSessionOnResume(context: android.content.Context? = null) {
+        val fbUser = try {
+            com.example.data.remote.FirebaseAuthService.currentFirebaseUser
+        } catch (_: Throwable) {
+            null
+        }
+        _isFirebaseCloudConnected.value = fbUser != null
+
+        if (fbUser != null) {
+            val current = _userProfile.value
+            if (!current.isLoggedIn) {
+                val restored = com.example.data.remote.FirebaseAuthService.restoreProfileFromFirebaseUser()
+                if (restored != null) {
+                    _userProfile.value = restored
+                    _isLoggedIn.value = true
+                    authSessionManager?.saveUserProfile(restored)
+                }
+            } else if (!current.isCloudSynced && fbUser.email?.equals(current.email, ignoreCase = true) == true) {
+                val synced = current.copy(isCloudSynced = true, userId = fbUser.uid)
+                _userProfile.value = synced
+                authSessionManager?.saveUserProfile(synced)
+            }
+        }
+
+        refreshAdminSessionIfEligible()
+
+        val profile = _userProfile.value
+        if (context != null &&
+            profile.isLoggedIn &&
+            profile.provider == AuthProvider.GOOGLE &&
+            fbUser == null
+        ) {
+            val now = System.currentTimeMillis()
+            if ((now - lastSilentGoogleSyncAttemptMs) >= 180_000L) {
+                lastSilentGoogleSyncAttemptMs = now
+                viewModelScope.launch {
+                    try {
+                        val silentResult = com.example.util.GoogleAuthManager.trySilentGoogleSignIn(context)
+                        if (silentResult is com.example.util.GoogleAuthResult.Success &&
+                            !silentResult.account.idToken.isNullOrBlank()
+                        ) {
+                            loginWithGoogle(
+                                email = silentResult.account.email,
+                                name = silentResult.account.displayName,
+                                photoUrl = silentResult.account.photoUrl,
+                                googleSubjectId = silentResult.account.googleId,
+                                idToken = silentResult.account.idToken
+                            )
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+    }
+
     fun unlockAdminAsCreator(): Pair<Boolean, String> {
         val auth = try {
             com.google.firebase.auth.FirebaseAuth.getInstance()
@@ -740,6 +853,7 @@ class SamAiViewModel(
 
                 _userProfile.value = newProfile
                 _isLoggedIn.value = true
+                _isFirebaseCloudConnected.value = true
                 authSessionManager?.saveUserProfile(newProfile)
 
                 if (isSuperAdmin) {
@@ -791,7 +905,12 @@ class SamAiViewModel(
         val existingProfile = authSessionManager?.getSavedUserProfile()
         val isExistingAccount = existingProfile != null && existingProfile.email.equals(cleanEmail, ignoreCase = true)
 
-        val targetUserId = if (isExistingAccount && existingProfile.userId.isNotBlank() && existingProfile.userId != "guest") {
+        val fbUser = try { com.example.data.remote.FirebaseAuthService.currentFirebaseUser } catch (_: Throwable) { null }
+        val isAlreadyFirebaseSynced = fbUser != null && fbUser.email?.equals(cleanEmail, ignoreCase = true) == true
+
+        val targetUserId = if (isAlreadyFirebaseSynced) {
+            fbUser!!.uid
+        } else if (isExistingAccount && existingProfile.userId.isNotBlank() && existingProfile.userId != "guest") {
             existingProfile.userId
         } else {
             userHash
@@ -809,13 +928,14 @@ class SamAiViewModel(
             role = assignedRole,
             provider = AuthProvider.GOOGLE,
             photoUrl = finalPhoto,
-            isCloudSynced = false,
+            isCloudSynced = isAlreadyFirebaseSynced,
             createdAt = if (isExistingAccount) existingProfile.createdAt else System.currentTimeMillis(),
             lastLoginAt = System.currentTimeMillis()
         )
 
         _userProfile.value = newProfile
         _isLoggedIn.value = true
+        _isFirebaseCloudConnected.value = isAlreadyFirebaseSynced
         authSessionManager?.saveUserProfile(newProfile)
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -838,7 +958,7 @@ class SamAiViewModel(
         startNewConversation()
         val logAction = if (isExistingAccount) "AUTH_GOOGLE_EXISTING" else "AUTH_GOOGLE_NEW_USER"
         val logDesc = if (isExistingAccount) "Connexion à un compte existant via Google" else "Création d'un nouveau profil via Google"
-        auditLog(logAction, "INFO", "$logDesc pour $cleanEmail (Rôle: $assignedRole)")
+        auditLog(logAction, "INFO", "$logDesc pour $cleanEmail (Rôle: $assignedRole, cloud=$isAlreadyFirebaseSynced)")
         return Pair(true, if (isExistingAccount) "Bon retour $derivedName !" else "Bienvenue $derivedName !")
     }
 
@@ -1494,6 +1614,7 @@ class SamAiViewModel(
             provider = AuthProvider.GUEST
         )
         _isLoggedIn.value = false
+        _isFirebaseCloudConnected.value = false
         _adminAuthToken.value = null
         startNewConversation()
         auditLog("AUTH_LOGOUT", "INFO", "Déconnexion de session et réinitialisation vers le profil Invité pour $oldUser")

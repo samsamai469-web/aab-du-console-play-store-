@@ -779,7 +779,12 @@ fun SamAiWelcomeAuthSection(
                     )
                     isGoogleLoading = false
                     if (ok) {
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        val toastMsg = if (viewModel.isFirebaseCloudConnected.value) {
+                            msg
+                        } else {
+                            "Profil local activé ($selectedEmail). La validation Cloud se finalisera depuis Profil si besoin."
+                        }
+                        Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
                         onAuthSuccess()
                     } else {
                         googleErrorMessage = msg
@@ -1297,7 +1302,12 @@ fun SamAiWelcomeAuthSection(
                                             )
                                             isGoogleLoading = false
                                             if (ok) {
-                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                val toastMsg = if (viewModel.isFirebaseCloudConnected.value) {
+                                                    msg
+                                                } else {
+                                                    "Connecté en local ($googleEmail). Synchronisez le Cloud dans Profil dès que votre réseau est prêt."
+                                                }
+                                                Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
                                                 onAuthSuccess()
                                             } else {
                                                 googleErrorMessage = msg

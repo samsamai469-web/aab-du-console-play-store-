@@ -157,8 +157,19 @@ object FirebaseAuthService {
             } ?: return@withContext Result.failure(Exception("Service de connexion momentanément indisponible."))
 
             val credential = GoogleAuthProvider.getCredential(idToken, null)
-            val authResult = withTimeout(12_000L) {
-                firebaseAuth.signInWithCredential(credential).await()
+            val authResult = try {
+                withTimeout(25_000L) {
+                    firebaseAuth.signInWithCredential(credential).await()
+                }
+            } catch (transientEx: Exception) {
+                if (transientEx is TimeoutCancellationException || transientEx is com.google.firebase.FirebaseNetworkException) {
+                    kotlinx.coroutines.delay(600L)
+                    withTimeout(25_000L) {
+                        firebaseAuth.signInWithCredential(credential).await()
+                    }
+                } else {
+                    throw transientEx
+                }
             }
             val user = authResult.user
                 ?: return@withContext Result.failure(Exception("Impossible de récupérer les informations du compte Google."))
@@ -191,7 +202,8 @@ object FirebaseAuthService {
                 name = displayName,
                 photoUrl = photoUrl,
                 provider = AuthProvider.GOOGLE,
-                role = if (email.equals(ADMIN_EMAIL, ignoreCase = true)) "admin" else "user"
+                role = if (email.equals(ADMIN_EMAIL, ignoreCase = true)) "admin" else "user",
+                isCloudSynced = true
             )
 
             Result.success(profile)
@@ -1146,32 +1158,75 @@ object FirebaseAuthService {
     }
 
     /**
+     * Reconstruit un UserProfile valide à partir de FirebaseAuth.currentUser si le stockage local a été perdu.
+     */
+    fun restoreProfileFromFirebaseUser(): UserProfile? {
+        val user = currentFirebaseUser ?: return null
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        val phone = user.phoneNumber?.trim()
+        val isGoogleProvider = user.providerData.any { it.providerId == "google.com" }
+        val resolvedEmail = when {
+            email.isNotBlank() && !isFakeOrPlaceholderEmail(email) -> email
+            !phone.isNullOrBlank() -> "$phone@phone.auth"
+            else -> return null
+        }
+        val provider = when {
+            isGoogleProvider -> AuthProvider.GOOGLE
+            !phone.isNullOrBlank() && email.isBlank() -> AuthProvider.PHONE
+            else -> AuthProvider.EMAIL
+        }
+        val googleSub = user.providerData.firstOrNull { it.providerId == "google.com" }?.uid
+        val displayName = user.displayName?.takeIf { it.isNotBlank() }
+            ?: resolvedEmail.substringBefore("@").replace(".", " ")
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+
+        return UserProfile(
+            isLoggedIn = true,
+            userId = user.uid,
+            googleSubjectId = googleSub,
+            name = displayName,
+            email = resolvedEmail,
+            phoneNumber = phone,
+            photoUrl = user.photoUrl?.toString(),
+            provider = provider,
+            role = if (resolvedEmail.equals(ADMIN_EMAIL, ignoreCase = true)) "admin" else "user",
+            isCloudSynced = true
+        )
+    }
+
+    /**
      * Vérifie si le compte utilisateur actuel est toujours actif et valide dans Firebase.
-     * Si le compte a été supprimé ou désactivé depuis la Console Firebase :
-     * currentUser.reload() ou getIdToken(true) lève une FirebaseAuthInvalidUserException.
-     * Retourne false si le compte a été désactivé / supprimé ou n'existe plus.
+     * Ne déconnecte l'utilisateur vers Invité QUE si le compte a été réellement désactivé ou supprimé
+     * dans la Console Firebase (jamais sur une erreur réseau, de veille ou d'expiration temporaire de jeton).
      */
     suspend fun verifyAccountStatusActive(): Boolean {
         val firebaseAuth = auth ?: return true
         val user = firebaseAuth.currentUser ?: return true
         return try {
-            user.reload().await()
-            // Vérifie en forçant le rafraîchissement du jeton de sécurité
-            user.getIdToken(true).await()
-            user.reload().await()
+            withTimeout(10_000L) {
+                user.reload().await()
+                user.getIdToken(false).await()
+            }
             true
         } catch (e: com.google.firebase.auth.FirebaseAuthInvalidUserException) {
-            Log.w(TAG, "Compte Firebase révoqué/désactivé/supprimé dans la console: ${e.errorCode} - ${e.message}")
-            signOut()
-            false
+            val code = e.errorCode.uppercase()
+            if (code == "ERROR_USER_DISABLED" || code == "ERROR_USER_NOT_FOUND") {
+                Log.w(TAG, "Compte Firebase révoqué/désactivé/supprimé dans la console: $code - ${e.message}")
+                signOut()
+                false
+            } else {
+                // Ex: ERROR_USER_TOKEN_EXPIRED -> ne pas effacer le profil local; la resync silencieuse Google prendra le relais
+                Log.w(TAG, "Jeton Firebase à renouveler ($code), conservation du profil utilisateur.")
+                true
+            }
         } catch (e: Exception) {
             val msg = e.message?.lowercase() ?: ""
-            if (msg.contains("user-disabled") || msg.contains("user-not-found") || msg.contains("invalid-user-token") || msg.contains("token-expired")) {
+            if (msg.contains("user-disabled") || msg.contains("user-not-found")) {
                 Log.w(TAG, "Compte désactivé ou supprimé détecté: $msg")
                 signOut()
                 false
             } else {
-                // Erreur de connectivité réseau temporaire (ne pas déconnecter)
+                // Erreur réseau temporaire ou expiration transitoire en arrière-plan (ne pas déconnecter)
                 true
             }
         }

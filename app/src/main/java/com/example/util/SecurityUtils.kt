@@ -179,6 +179,52 @@ object SecurityUtils {
         }
     }
 
+    /**
+     * Chiffrement AES-256-GCM indépendant d'Android Keystore pour la sauvegarde de secours
+     * (évite la perte de session si le Keystore matériel est réinitialisé après mise à jour/redémarrage).
+     */
+    fun encryptForFallback(plainText: String, saltContext: String): String {
+        if (plainText.isBlank()) return ""
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val keyBytes = digest.digest("$ADMIN_TOKEN_SIGNING_SECRET:$saltContext".toByteArray(Charsets.UTF_8))
+            val secretKey = SecretKeySpec(keyBytes, "AES")
+            val cipher = Cipher.getInstance(AES_GCM_ALGORITHM)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val iv = cipher.iv
+            val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + cipherText.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(cipherText, 0, combined, iv.size, cipherText.size)
+            Base64.encodeToString(combined, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Déchiffrement AES-256-GCM pour la sauvegarde de secours indépendante du Keystore.
+     */
+    fun decryptForFallback(cipherTextBase64: String, saltContext: String): String {
+        if (cipherTextBase64.isBlank()) return ""
+        return try {
+            val combined = Base64.decode(cipherTextBase64, Base64.NO_WRAP)
+            if (combined.size <= IV_LENGTH_BYTE) return ""
+            val iv = ByteArray(IV_LENGTH_BYTE)
+            val cipherText = ByteArray(combined.size - IV_LENGTH_BYTE)
+            System.arraycopy(combined, 0, iv, 0, IV_LENGTH_BYTE)
+            System.arraycopy(combined, IV_LENGTH_BYTE, cipherText, 0, cipherText.size)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val keyBytes = digest.digest("$ADMIN_TOKEN_SIGNING_SECRET:$saltContext".toByteArray(Charsets.UTF_8))
+            val secretKey = SecretKeySpec(keyBytes, "AES")
+            val cipher = Cipher.getInstance(AES_GCM_ALGORITHM)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(TAG_LENGTH_BIT, iv))
+            String(cipher.doFinal(cipherText), Charsets.UTF_8)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     // --- 2. HASHAGE SÉCURISÉ PBKDF2 AVEC SEL ALÉATOIRE DYNAMIQUE ---
 
     fun generateSalt(length: Int = 16): ByteArray {

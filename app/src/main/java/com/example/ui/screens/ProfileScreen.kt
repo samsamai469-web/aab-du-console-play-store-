@@ -214,8 +214,12 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                     )
                 }
                 val isCreatorSession = com.example.util.SecurityUtils.isSuperAdminEmail(userProfile.email)
-                var isFirebaseAdminReady by remember(userProfile.email, userProfile.isLoggedIn) {
-                    mutableStateOf(com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn())
+                val isVmFirebaseConnected by viewModel.isFirebaseCloudConnected.collectAsState()
+                var isFirebaseAdminReady by remember(userProfile.email, userProfile.isLoggedIn, isVmFirebaseConnected) {
+                    mutableStateOf(
+                        if (isCreatorSession) com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                        else isVmFirebaseConnected || com.example.data.remote.FirebaseAuthService.currentFirebaseUser != null
+                    )
                 }
                 var firebaseLinkFeedback by remember { mutableStateOf<String?>(null) }
 
@@ -225,17 +229,26 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                     } catch (_: Throwable) {
                         null
                     }
-                    val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener {
-                        isFirebaseAdminReady = com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                    val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { auth ->
+                        isFirebaseAdminReady = if (isCreatorSession) {
+                            com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                        } else {
+                            auth.currentUser != null
+                        }
                     }
                     authInstance?.addAuthStateListener(listener)
-                    isFirebaseAdminReady = com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                    isFirebaseAdminReady = if (isCreatorSession) {
+                        com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                    } else {
+                        authInstance?.currentUser != null
+                    }
                     onDispose {
                         authInstance?.removeAuthStateListener(listener)
                     }
                 }
 
-                if (isCreatorSession && !isFirebaseAdminReady) {
+                val needsFirebaseCloudReconnect = (isCreatorSession || userProfile.provider == AuthProvider.GOOGLE) && !isFirebaseAdminReady
+                if (needsFirebaseCloudReconnect) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -256,7 +269,11 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                             Text(
-                                text = "Validez votre compte Google avec Firebase pour pouvoir envoyer les messages Push.",
+                                text = if (isCreatorSession) {
+                                    "Validez votre compte Google avec Firebase pour synchroniser votre session et envoyer les messages Push."
+                                } else {
+                                    "Votre profil est enregistré sur cet appareil, mais la session Cloud Google n'est pas encore liée. Appuyez ci-dessous pour finaliser la synchronisation."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -284,7 +301,11 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                                     idToken = res.account.idToken
                                                 )
                                                 isGoogleLoading = false
-                                                isFirebaseAdminReady = com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                                                isFirebaseAdminReady = if (isCreatorSession) {
+                                                    com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                                                } else {
+                                                    com.example.data.remote.FirebaseAuthService.currentFirebaseUser != null
+                                                }
                                                 if (ok && isFirebaseAdminReady) {
                                                     Toast.makeText(context, "Session Cloud Firebase activée !", Toast.LENGTH_SHORT).show()
                                                 } else if (ok) {
@@ -314,7 +335,8 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp),
+                                    .height(48.dp)
+                                    .testTag("btn_reconnect_google_firebase"),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text(

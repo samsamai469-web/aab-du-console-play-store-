@@ -324,6 +324,9 @@ class MainActivity : ComponentActivity() {
       try {
           SmartNotificationManager.recordUserActivity(this)
       } catch (_: Throwable) {}
+      try {
+          viewModel.refreshSessionOnResume(this)
+      } catch (_: Throwable) {}
   }
 
   override fun onStop() {

@@ -19,6 +19,12 @@ class AuthSessionManager(context: Context) {
     private val appContext: Context = context.applicationContext
     
     private var prefs: SharedPreferences = createSecurePreferences()
+    private val backupPrefs: SharedPreferences by lazy {
+        appContext.getSharedPreferences(PREFS_BACKUP_NAME, Context.MODE_PRIVATE)
+    }
+    private val fallbackSalt: String by lazy {
+        "sam_session_backup_${appContext.packageName}"
+    }
 
     private fun createSecurePreferences(): SharedPreferences {
         return try {
@@ -41,6 +47,44 @@ class AuthSessionManager(context: Context) {
         }
     }
 
+    private fun writeBackupString(key: String, value: String?) {
+        try {
+            val editor = backupPrefs.edit()
+            if (value.isNullOrBlank()) {
+                editor.remove(key)
+            } else {
+                val encrypted = SecurityUtils.encryptForFallback(value, fallbackSalt)
+                if (encrypted.isNotBlank()) {
+                    editor.putString(key, encrypted)
+                }
+            }
+            editor.apply()
+        } catch (_: Throwable) {}
+    }
+
+    private fun readBackupString(key: String): String? {
+        return try {
+            val raw = backupPrefs.getString(key, null) ?: return null
+            if (raw.startsWith("{") || raw.startsWith("SAM_ADMIN_AUTH_VALIDATED_")) {
+                raw
+            } else {
+                SecurityUtils.decryptForFallback(raw, fallbackSalt).takeIf { it.isNotBlank() }
+                    ?: SecurityUtils.decrypt(raw).takeIf { it.isNotBlank() }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun readPrimaryStringSafe(key: String): String? {
+        return try {
+            prefs.getString(key, null)
+        } catch (t: Throwable) {
+            Log.w("AuthSessionManager", "Erreur lecture Keystore pour $key, récupération depuis la sauvegarde", t)
+            null
+        }
+    }
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -48,7 +92,7 @@ class AuthSessionManager(context: Context) {
     }
 
     /**
-     * Sauvegarde le profil utilisateur de manière chiffrée
+     * Sauvegarde le profil utilisateur de manière chiffrée (principal Keystore + secours résilient)
      */
     fun saveUserProfile(profile: UserProfile) {
         try {
@@ -57,35 +101,42 @@ class AuthSessionManager(context: Context) {
                 return
             }
             val rawJson = json.encodeToString(UserProfile.serializer(), profile)
-            prefs.edit()
-                .putString(KEY_USER_PROFILE, rawJson)
-                .apply()
+            try {
+                prefs.edit()
+                    .putString(KEY_USER_PROFILE, rawJson)
+                    .apply()
+            } catch (e: Throwable) {
+                Log.w("AuthSessionManager", "Échec écriture EncryptedSharedPreferences, utilisation sauvegarde", e)
+            }
+            writeBackupString(KEY_USER_PROFILE, rawJson)
         } catch (e: Throwable) {
             Log.e("AuthSessionManager", "Erreur lors de la sauvegarde de session", e)
         }
     }
 
     /**
-     * Restaure le profil utilisateur chiffré depuis le stockage sécurisé
+     * Restaure le profil utilisateur chiffré depuis le stockage sécurisé ou la sauvegarde de secours
      */
     fun getSavedUserProfile(): UserProfile? {
         return try {
-            val stored = try {
-                prefs.getString(KEY_USER_PROFILE, null)
-            } catch (t: Throwable) {
-                Log.w("AuthSessionManager", "Keystore read error, resetting fallback", t)
-                prefs = appContext.getSharedPreferences(PREFS_FALLBACK_NAME, Context.MODE_PRIVATE)
-                prefs.getString(KEY_USER_PROFILE, null)
-            } ?: return null
+            val stored = readPrimaryStringSafe(KEY_USER_PROFILE)
+                ?: readBackupString(KEY_USER_PROFILE)?.also { recovered ->
+                    // Répare le stockage principal si possible
+                    try {
+                        prefs.edit().putString(KEY_USER_PROFILE, recovered).apply()
+                    } catch (_: Throwable) {}
+                }
+                ?: return null
 
             // Essai de décodage JSON direct (EncryptedSharedPreferences)
             val decoded = try {
                 json.decodeFromString<UserProfile>(stored)
             } catch (_: Throwable) {
-                // Rétrocompatibilité : déchiffrement legacy si le blob était précédemment chiffré avec SecurityUtils
-                val decrypted = SecurityUtils.decrypt(stored)
-                if (decrypted.isNotBlank()) {
-                    json.decodeFromString<UserProfile>(decrypted)
+                // Déchiffrement secours ou legacy si nécessaire
+                val decryptedFallback = SecurityUtils.decryptForFallback(stored, fallbackSalt)
+                val decryptedLegacy = if (decryptedFallback.isBlank()) SecurityUtils.decrypt(stored) else decryptedFallback
+                if (decryptedLegacy.isNotBlank()) {
+                    json.decodeFromString<UserProfile>(decryptedLegacy)
                 } else null
             }
 
@@ -106,10 +157,16 @@ class AuthSessionManager(context: Context) {
      */
     fun saveGoogleOAuthCredentials(clientId: String, clientSecret: String) {
         try {
-            prefs.edit()
-                .putString(KEY_GOOGLE_CLIENT_ID, clientId.trim().takeIf { it.isNotBlank() })
-                .putString(KEY_GOOGLE_CLIENT_SECRET, clientSecret.trim().takeIf { it.isNotBlank() })
-                .apply()
+            val cleanId = clientId.trim().takeIf { it.isNotBlank() }
+            val cleanSecret = clientSecret.trim().takeIf { it.isNotBlank() }
+            try {
+                prefs.edit()
+                    .putString(KEY_GOOGLE_CLIENT_ID, cleanId)
+                    .putString(KEY_GOOGLE_CLIENT_SECRET, cleanSecret)
+                    .apply()
+            } catch (_: Throwable) {}
+            writeBackupString(KEY_GOOGLE_CLIENT_ID, cleanId)
+            writeBackupString(KEY_GOOGLE_CLIENT_SECRET, cleanSecret)
         } catch (e: Throwable) {
             Log.e("AuthSessionManager", "Erreur lors de l'enregistrement des clés Google", e)
         }
@@ -120,7 +177,9 @@ class AuthSessionManager(context: Context) {
      */
     fun getCustomGoogleClientId(): String? {
         return try {
-            val stored = prefs.getString(KEY_GOOGLE_CLIENT_ID, null) ?: return null
+            val stored = readPrimaryStringSafe(KEY_GOOGLE_CLIENT_ID)
+                ?: readBackupString(KEY_GOOGLE_CLIENT_ID)
+                ?: return null
             if (stored.startsWith("{") || stored.contains(".apps.googleusercontent.com")) {
                 stored
             } else {
@@ -137,7 +196,9 @@ class AuthSessionManager(context: Context) {
      */
     fun getCustomGoogleClientSecret(): String? {
         return try {
-            val stored = prefs.getString(KEY_GOOGLE_CLIENT_SECRET, null) ?: return null
+            val stored = readPrimaryStringSafe(KEY_GOOGLE_CLIENT_SECRET)
+                ?: readBackupString(KEY_GOOGLE_CLIENT_SECRET)
+                ?: return null
             if (stored.startsWith("GOCSPX-")) {
                 stored
             } else {
@@ -151,7 +212,9 @@ class AuthSessionManager(context: Context) {
 
     fun getAppLanguage(): String {
         return try {
-            prefs.getString(KEY_APP_LANGUAGE, "fr") ?: "fr"
+            prefs.getString(KEY_APP_LANGUAGE, null)
+                ?: backupPrefs.getString(KEY_APP_LANGUAGE, "fr")
+                ?: "fr"
         } catch (_: Throwable) {
             "fr"
         }
@@ -159,15 +222,18 @@ class AuthSessionManager(context: Context) {
 
     fun setAppLanguage(language: String) {
         try {
-            prefs.edit()
-                .putString(KEY_APP_LANGUAGE, language)
-                .apply()
+            prefs.edit().putString(KEY_APP_LANGUAGE, language).apply()
+        } catch (_: Throwable) {}
+        try {
+            backupPrefs.edit().putString(KEY_APP_LANGUAGE, language).apply()
         } catch (_: Throwable) {}
     }
 
     fun getThemePreference(): String {
         return try {
-            prefs.getString(KEY_THEME_PREFERENCE, "dark") ?: "dark"
+            prefs.getString(KEY_THEME_PREFERENCE, null)
+                ?: backupPrefs.getString(KEY_THEME_PREFERENCE, "dark")
+                ?: "dark"
         } catch (_: Throwable) {
             "dark"
         }
@@ -175,15 +241,18 @@ class AuthSessionManager(context: Context) {
 
     fun setThemePreference(theme: String) {
         try {
-            prefs.edit()
-                .putString(KEY_THEME_PREFERENCE, theme)
-                .apply()
+            prefs.edit().putString(KEY_THEME_PREFERENCE, theme).apply()
+        } catch (_: Throwable) {}
+        try {
+            backupPrefs.edit().putString(KEY_THEME_PREFERENCE, theme).apply()
         } catch (_: Throwable) {}
     }
 
     fun getThemeStylePreference(): String {
         return try {
-            prefs.getString(KEY_THEME_STYLE_PREFERENCE, "modern") ?: "modern"
+            prefs.getString(KEY_THEME_STYLE_PREFERENCE, null)
+                ?: backupPrefs.getString(KEY_THEME_STYLE_PREFERENCE, "modern")
+                ?: "modern"
         } catch (_: Throwable) {
             "modern"
         }
@@ -191,15 +260,17 @@ class AuthSessionManager(context: Context) {
 
     fun setThemeStylePreference(style: String) {
         try {
-            prefs.edit()
-                .putString(KEY_THEME_STYLE_PREFERENCE, style)
-                .apply()
+            prefs.edit().putString(KEY_THEME_STYLE_PREFERENCE, style).apply()
+        } catch (_: Throwable) {}
+        try {
+            backupPrefs.edit().putString(KEY_THEME_STYLE_PREFERENCE, style).apply()
         } catch (_: Throwable) {}
     }
 
     fun isOnboardingCompleted(): Boolean {
         return try {
-            prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+            prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false) ||
+                backupPrefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
         } catch (_: Throwable) {
             false
         }
@@ -207,9 +278,10 @@ class AuthSessionManager(context: Context) {
 
     fun setOnboardingCompleted(completed: Boolean = true) {
         try {
-            prefs.edit()
-                .putBoolean(KEY_ONBOARDING_COMPLETED, completed)
-                .apply()
+            prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, completed).apply()
+        } catch (_: Throwable) {}
+        try {
+            backupPrefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, completed).apply()
         } catch (_: Throwable) {}
     }
 
@@ -222,9 +294,11 @@ class AuthSessionManager(context: Context) {
                 clearAdminToken()
                 return
             }
-            prefs.edit()
-                .putString(KEY_ADMIN_TOKEN, token.trim())
-                .apply()
+            val clean = token.trim()
+            try {
+                prefs.edit().putString(KEY_ADMIN_TOKEN, clean).apply()
+            } catch (_: Throwable) {}
+            writeBackupString(KEY_ADMIN_TOKEN, clean)
         } catch (e: Throwable) {
             Log.e("AuthSessionManager", "Erreur lors de la sauvegarde du jeton admin", e)
         }
@@ -235,7 +309,9 @@ class AuthSessionManager(context: Context) {
      */
     fun getSavedAdminToken(): String? {
         return try {
-            val token = prefs.getString(KEY_ADMIN_TOKEN, null) ?: return null
+            val token = readPrimaryStringSafe(KEY_ADMIN_TOKEN)
+                ?: readBackupString(KEY_ADMIN_TOKEN)
+                ?: return null
             val cleanToken = if (token.startsWith("SAM_ADMIN_AUTH_VALIDATED_")) {
                 token
             } else {
@@ -257,9 +333,10 @@ class AuthSessionManager(context: Context) {
      */
     fun clearAdminToken() {
         try {
-            prefs.edit()
-                .remove(KEY_ADMIN_TOKEN)
-                .apply()
+            prefs.edit().remove(KEY_ADMIN_TOKEN).apply()
+        } catch (_: Throwable) {}
+        try {
+            backupPrefs.edit().remove(KEY_ADMIN_TOKEN).apply()
         } catch (_: Throwable) {}
     }
 
@@ -280,11 +357,18 @@ class AuthSessionManager(context: Context) {
                 .remove(KEY_ADMIN_TOKEN)
                 .apply()
         } catch (_: Throwable) {}
+        try {
+            backupPrefs.edit()
+                .remove(KEY_USER_PROFILE)
+                .remove(KEY_ADMIN_TOKEN)
+                .apply()
+        } catch (_: Throwable) {}
     }
 
     companion object {
         private const val PREFS_NAME = "sam_ai_secure_auth_prefs"
         private const val PREFS_FALLBACK_NAME = "sam_ai_auth_prefs_fb"
+        private const val PREFS_BACKUP_NAME = "sam_ai_auth_backup_v1"
         private const val KEY_USER_PROFILE = "enc_user_profile"
         private const val KEY_ADMIN_TOKEN = "enc_admin_auth_token"
         private const val KEY_GOOGLE_CLIENT_ID = "enc_google_client_id"
