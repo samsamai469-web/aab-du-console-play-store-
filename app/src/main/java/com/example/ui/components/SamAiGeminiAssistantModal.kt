@@ -845,54 +845,57 @@ fun SamAiGeminiAssistantModal(
 
     if (isOverlayVisible) {
         Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null
-            ) {
-                hangUpLiveCall()
-                viewModel.clearSamAiChat(deleteFromFirebase = true)
-                onDismiss()
-            }
-            .imePadding()
-            .padding(horizontal = 4.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.55f))
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null
                 ) {
-                    // Empêcher la fermeture si on clique à l'intérieur
+                    hangUpLiveCall()
+                    viewModel.clearSamAiChat(deleteFromFirebase = true)
+                    onDismiss()
                 }
-                .testTag("modal_sam_ai_gemini"),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            shadowElevation = 10.dp
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .consumeWindowInsets(WindowInsets.safeDrawing)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .testTag("sam_ai_modal_backdrop"),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                // =========================================================================
-                // EN-TÊTE SUPÉRIEUR : IDENTITÉ SAM AI & GEMINI
-                // =========================================================================
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
                     ) {
+                        // Empêcher la fermeture si on clique à l'intérieur
+                    }
+                    .testTag("modal_sam_ai_gemini"),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp,
+                shadowElevation = 10.dp
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    // =========================================================================
+                    // EN-TÊTE SUPÉRIEUR : IDENTITÉ SAM AI & GEMINI
+                    // =========================================================================
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
@@ -942,7 +945,9 @@ fun SamAiGeminiAssistantModal(
                                     viewModel.clearSamAiChat(deleteFromFirebase = true)
                                     Toast.makeText(context, "Discussion effacée", Toast.LENGTH_SHORT).show()
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("btn_sam_ai_refresh_chat")
                             ) {
                                 Icon(
                                     Icons.Default.Refresh,
@@ -959,7 +964,9 @@ fun SamAiGeminiAssistantModal(
                                     viewModel.clearSamAiChat(deleteFromFirebase = true)
                                     onDismiss()
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("btn_sam_ai_close_modal")
                             ) {
                                 Icon(
                                     Icons.Default.Close,
@@ -1315,15 +1322,17 @@ fun SamAiGeminiAssistantModal(
                                 onValueChange = { inputText = it },
                                 placeholder = {
                                     Text(
-                                        if (isVoiceCallActive) "Parlez ou écrivez à SAM AI..." else "Message SAM AI...",
+                                        text = if (isVoiceCallActive) "Parlez ou écrivez à SAM AI..." else "Message SAM AI...",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("input_sam_ai_question"),
-                                maxLines = 5,
+                                maxLines = 4,
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     fontSize = 15.sp
@@ -2834,7 +2843,7 @@ fun SamAiVoiceCallFullScreenOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .systemBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
