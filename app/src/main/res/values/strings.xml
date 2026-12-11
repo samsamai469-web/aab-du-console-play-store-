@@ -32,4 +32,7 @@
     <string name="video_call_btn_end">Fin</string>
     <string name="video_call_btn_torch">Torche</string>
     <string name="video_call_btn_speak">Parler</string>
+    <string name="video_call_quota_reached_title">Crédits d\'appel vidéo atteints</string>
+    <string name="video_call_quota_reached_message">Vous avez atteint vos crédits d\'appel vidéo pour aujourd\'hui. Ils seront réinitialisés demain à 00h00.</string>
+    <string name="video_call_quota_reached_ok">Compris</string>
 </resources>

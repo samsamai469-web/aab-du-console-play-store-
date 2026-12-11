@@ -129,6 +129,8 @@ fun SamAiGeminiAssistantModal(
     var isSafetyHangupTriggered by remember { mutableStateOf(false) }
     var pendingAutoHangupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var pendingNavigationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var showVideoQuotaExhaustedDialog by remember { mutableStateOf(false) }
+    val currentUserId by viewModel.currentUserId.collectAsState()
     val controlSignalHandlerRef = remember {
         java.util.concurrent.atomic.AtomicReference<(String, String) -> Unit>({ _, _ -> })
     }
@@ -251,6 +253,14 @@ fun SamAiGeminiAssistantModal(
         simliManager.prefetch()
     }
 
+    LaunchedEffect(isOverlayVisible, currentUserId) {
+        com.example.util.VideoCallQuotaManager.syncAndMergeWithCloud(
+            context = context,
+            accountKey = currentUserId,
+            firebaseUid = com.example.data.remote.FirebaseAuthService.currentFirebaseUser?.uid
+        )
+    }
+
     LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized, isOverlayVisible) {
         if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible) {
             simliManager.start()
@@ -359,40 +369,46 @@ fun SamAiGeminiAssistantModal(
     }
 
     val beginLiveVideoCall = {
-        hasCameraPermission = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-        // L'appel vidéo Sara utilise exactement la même technologie temps réel que Vocal Saturne
-        // (GoogleGeminiLiveCallManager en mode vidéo + voix Aoede + images caméra en direct vers Simli)
-        // avec repli silencieux AudioRecord PCM vers DirectFrenchVideoCallManager (zéro bip SpeechRecognizer).
-        directVideoCallManager.stopCall()
-        realtimeManager.stopCall()
-        isListeningVoice = false
-        speechManager.reset()
-        ttsManager.stop()
-        hideKeyboard()
-        isUsingFallbackRest = false
-        isLiveMicMuted = false
-        liveUserDraft = ""
-        liveAiDraft = ""
-        liveCallStatusNotice = null
-        isCallNoticeError = false
-        liveCallState = VoiceCallState.CONNECTING
-        isVideoCallMode = true
-        completedCallTurnCount = 0
-        marriageProposalCount = 0
-        isSafetyHangupTriggered = false
-        pendingAutoHangupJob?.cancel()
-        pendingNavigationJob?.cancel()
-        isVoiceCallMinimized = false
-        isVoiceCallActive = true
-        viewModel.updateBackgroundVoiceCallMuted(false)
-        realtimeManager.setMuted(false)
-        realtimeManager.startCall(videoMode = true)
+        val accountKey = viewModel.currentUserId.value
+        if (com.example.util.VideoCallQuotaManager.isVideoQuotaExhausted(context, accountKey)) {
+            showVideoQuotaExhaustedDialog = true
+        } else {
+            hasCameraPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            // L'appel vidéo Sara utilise exactement la même technologie temps réel que Vocal Saturne
+            // (GoogleGeminiLiveCallManager en mode vidéo + voix Aoede + images caméra en direct vers Simli)
+            // avec repli silencieux AudioRecord PCM vers DirectFrenchVideoCallManager (zéro bip SpeechRecognizer).
+            directVideoCallManager.stopCall()
+            realtimeManager.stopCall()
+            isListeningVoice = false
+            speechManager.reset()
+            ttsManager.stop()
+            hideKeyboard()
+            isUsingFallbackRest = false
+            isLiveMicMuted = false
+            liveUserDraft = ""
+            liveAiDraft = ""
+            liveCallStatusNotice = null
+            isCallNoticeError = false
+            liveCallState = VoiceCallState.CONNECTING
+            isVideoCallMode = true
+            completedCallTurnCount = 0
+            marriageProposalCount = 0
+            isSafetyHangupTriggered = false
+            pendingAutoHangupJob?.cancel()
+            pendingNavigationJob?.cancel()
+            isVoiceCallMinimized = false
+            isVoiceCallActive = true
+            viewModel.updateBackgroundVoiceCallMuted(false)
+            realtimeManager.setMuted(false)
+            realtimeManager.startCall(videoMode = true)
+        }
     }
 
     val hangUpLiveCall = {
+        val wasVideoMode = isVideoCallMode
         pendingAutoHangupJob?.cancel()
         pendingAutoHangupJob = null
         pendingNavigationJob?.cancel()
@@ -417,6 +433,13 @@ fun SamAiGeminiAssistantModal(
         simliManager.stop()
         speechManager.reset()
         ttsManager.stop()
+        if (wasVideoMode) {
+            com.example.util.VideoCallQuotaManager.pushToCloudAsync(
+                context = context,
+                accountKey = viewModel.currentUserId.value,
+                firebaseUid = com.example.data.remote.FirebaseAuthService.currentFirebaseUser?.uid
+            )
+        }
     }
 
     val scheduleCallHangup: (
@@ -612,6 +635,60 @@ fun SamAiGeminiAssistantModal(
         }
     }
 
+    // Décompte invisible du plafond quotidien d'appel vidéo (10 min / jour, appel vidéo uniquement)
+    LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized, isOverlayVisible) {
+        if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible) {
+            val accountKey = viewModel.currentUserId.value
+            val firebaseUid = com.example.data.remote.FirebaseAuthService.currentFirebaseUser?.uid
+            val cloudMerged = com.example.util.VideoCallQuotaManager.syncAndMergeWithCloud(
+                context = context,
+                accountKey = accountKey,
+                firebaseUid = firebaseUid
+            )
+            if (cloudMerged.isExhausted) {
+                hangUpLiveCall()
+                showVideoQuotaExhaustedDialog = true
+                return@LaunchedEffect
+            }
+
+            var secondsSinceSync = 0
+            while (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible && !isSafetyHangupTriggered) {
+                kotlinx.coroutines.delay(1_000L)
+                if (!isVoiceCallActive || !isVideoCallMode || isVoiceCallMinimized || !isOverlayVisible || isSafetyHangupTriggered) {
+                    break
+                }
+                val isSessionConnected = liveCallState != VoiceCallState.CONNECTING ||
+                    simliState == com.example.util.SimliAvatarState.LIVE
+                if (!isSessionConnected) continue
+
+                val status = com.example.util.VideoCallQuotaManager.consumeVideoCallSeconds(
+                    context = context,
+                    accountKey = viewModel.currentUserId.value,
+                    secondsToAdd = 1L
+                )
+                secondsSinceSync++
+                if (status.isExhausted) {
+                    com.example.util.VideoCallQuotaManager.pushToCloudAsync(
+                        context = context,
+                        accountKey = viewModel.currentUserId.value,
+                        firebaseUid = com.example.data.remote.FirebaseAuthService.currentFirebaseUser?.uid
+                    )
+                    hangUpLiveCall()
+                    showVideoQuotaExhaustedDialog = true
+                    break
+                }
+                if (secondsSinceSync >= 15) {
+                    secondsSinceSync = 0
+                    com.example.util.VideoCallQuotaManager.pushToCloudAsync(
+                        context = context,
+                        accountKey = viewModel.currentUserId.value,
+                        firebaseUid = com.example.data.remote.FirebaseAuthService.currentFirebaseUser?.uid
+                    )
+                }
+            }
+        }
+    }
+
     val handleSaturnOrbTap = {
         if (isUsingFallbackRest) {
             when (liveCallState) {
@@ -665,16 +742,20 @@ fun SamAiGeminiAssistantModal(
     }
 
     val openOrSwitchToVideoCall = {
-        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        hasCameraPermission = camOk
-        if (micOk && camOk) {
-            beginLiveVideoCall()
+        if (com.example.util.VideoCallQuotaManager.isVideoQuotaExhausted(context, viewModel.currentUserId.value)) {
+            showVideoQuotaExhaustedDialog = true
         } else {
-            val needed = mutableListOf<String>()
-            if (!micOk) needed.add(Manifest.permission.RECORD_AUDIO)
-            if (!camOk) needed.add(Manifest.permission.CAMERA)
-            liveVideoCallPermissionsLauncher.launch(needed.toTypedArray())
+            val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val camOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            hasCameraPermission = camOk
+            if (micOk && camOk) {
+                beginLiveVideoCall()
+            } else {
+                val needed = mutableListOf<String>()
+                if (!micOk) needed.add(Manifest.permission.RECORD_AUDIO)
+                if (!camOk) needed.add(Manifest.permission.CAMERA)
+                liveVideoCallPermissionsLauncher.launch(needed.toTypedArray())
+            }
         }
     }
 
@@ -1473,6 +1554,44 @@ fun SamAiGeminiAssistantModal(
             }
         }
         }
+    }
+
+    if (showVideoQuotaExhaustedDialog) {
+        AlertDialog(
+            onDismissRequest = { showVideoQuotaExhaustedDialog = false },
+            modifier = Modifier.testTag("dialog_video_quota_reached"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.VideocamOff,
+                    contentDescription = androidx.compose.ui.res.stringResource(R.string.video_call_quota_reached_title),
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text(
+                    text = androidx.compose.ui.res.stringResource(R.string.video_call_quota_reached_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            text = {
+                Text(
+                    text = androidx.compose.ui.res.stringResource(R.string.video_call_quota_reached_message),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showVideoQuotaExhaustedDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_video_quota_reached_ok")
+                ) {
+                    Text(text = androidx.compose.ui.res.stringResource(R.string.video_call_quota_reached_ok))
+                }
+            }
+        )
     }
 }
 

@@ -79,9 +79,18 @@ fun MainScreen(viewModel: SamAiViewModel, ttsManager: TtsManager) {
     val backgroundVoiceCallScreenLabel by viewModel.backgroundVoiceCallScreenLabel.collectAsState()
     val backgroundVoiceCallMuted by viewModel.backgroundVoiceCallMuted.collectAsState()
     val pendingVoiceNavCommand by viewModel.pendingVoiceNavCommand.collectAsState()
+    val currentUserId by viewModel.currentUserId.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.refreshAnnouncements(context)
+    }
+
+    LaunchedEffect(currentUserId) {
+        com.example.util.VideoCallQuotaManager.syncAndMergeWithCloud(
+            context = context,
+            accountKey = currentUserId,
+            firebaseUid = com.example.data.remote.FirebaseAuthService.currentFirebaseUser?.uid
+        )
     }
 
     LaunchedEffect(pendingDeepLinkUri) {
