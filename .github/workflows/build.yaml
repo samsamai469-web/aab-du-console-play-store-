@@ -71,6 +71,16 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
           SIMLI_API_KEY: ${{ secrets.SIMLI_API_KEY }}
+          SIMLI_API_KEY_2: ${{ secrets.SIMLI_API_KEY_2 }}
+          SIMLI_API_KEY_3: ${{ secrets.SIMLI_API_KEY_3 }}
+          SIMLI_API_KEY_4: ${{ secrets.SIMLI_API_KEY_4 }}
+          SIMLI_API_KEY_5: ${{ secrets.SIMLI_API_KEY_5 }}
+          SIMLI_API_KEY_6: ${{ secrets.SIMLI_API_KEY_6 }}
+          SIMLI_API_KEY_7: ${{ secrets.SIMLI_API_KEY_7 }}
+          SIMLI_API_KEY_8: ${{ secrets.SIMLI_API_KEY_8 }}
+          SIMLI_API_KEY_9: ${{ secrets.SIMLI_API_KEY_9 }}
+          SIMLI_API_KEY_10: ${{ secrets.SIMLI_API_KEY_10 }}
+          SIMLI_BACKUP_API_KEYS: ${{ secrets.SIMLI_BACKUP_API_KEYS }}
 
         run: |
           set -euo pipefail
@@ -117,6 +127,15 @@ jobs:
           check_secret GOOGLE_CLIENT_SECRET "${GOOGLE_CLIENT_SECRET:-}" no || ERROR=1
           check_secret HUGGINGFACE_API_KEY "${HUGGINGFACE_API_KEY:-}" no || ERROR=1
           check_secret SIMLI_API_KEY "${SIMLI_API_KEY:-}" no || ERROR=1
+          BACKUP_SIMLI_COUNT=0
+          for idx in $(seq 2 10); do
+            var_name="SIMLI_API_KEY_${idx}"
+            if [ -n "${!var_name:-}" ]; then
+              BACKUP_SIMLI_COUNT=$((BACKUP_SIMLI_COUNT + 1))
+            fi
+          done
+          echo "[INFO] Cles Simli de secours numerotees (2..10) : ${BACKUP_SIMLI_COUNT}/9 configuree(s)"
+          check_secret SIMLI_BACKUP_API_KEYS "${SIMLI_BACKUP_API_KEYS:-}" no || ERROR=1
 
           if [ "$ERROR" -ne 0 ]; then
             echo "::error::Un ou plusieurs secrets obligatoires sont absents."
@@ -273,6 +292,16 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           HUGGINGFACE_API_KEY: ${{ secrets.HUGGINGFACE_API_KEY }}
           SIMLI_API_KEY: ${{ secrets.SIMLI_API_KEY }}
+          SIMLI_API_KEY_2: ${{ secrets.SIMLI_API_KEY_2 }}
+          SIMLI_API_KEY_3: ${{ secrets.SIMLI_API_KEY_3 }}
+          SIMLI_API_KEY_4: ${{ secrets.SIMLI_API_KEY_4 }}
+          SIMLI_API_KEY_5: ${{ secrets.SIMLI_API_KEY_5 }}
+          SIMLI_API_KEY_6: ${{ secrets.SIMLI_API_KEY_6 }}
+          SIMLI_API_KEY_7: ${{ secrets.SIMLI_API_KEY_7 }}
+          SIMLI_API_KEY_8: ${{ secrets.SIMLI_API_KEY_8 }}
+          SIMLI_API_KEY_9: ${{ secrets.SIMLI_API_KEY_9 }}
+          SIMLI_API_KEY_10: ${{ secrets.SIMLI_API_KEY_10 }}
+          SIMLI_BACKUP_API_KEYS: ${{ secrets.SIMLI_BACKUP_API_KEYS }}
 
           KEYSTORE_PATH: ${{ github.workspace }}/app/release.jks
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -314,6 +343,16 @@ jobs:
             fi
             if [ -n "${SIMLI_API_KEY:-}" ]; then
               printf 'SIMLI_API_KEY=%s\n' "$SIMLI_API_KEY"
+            fi
+            for idx in $(seq 2 10); do
+              var_name="SIMLI_API_KEY_${idx}"
+              val="${!var_name:-}"
+              if [ -n "$val" ]; then
+                printf '%s=%s\n' "$var_name" "$val"
+              fi
+            done
+            if [ -n "${SIMLI_BACKUP_API_KEYS:-}" ]; then
+              printf 'SIMLI_BACKUP_API_KEYS=%s\n' "$SIMLI_BACKUP_API_KEYS"
             fi
           } > .env
 

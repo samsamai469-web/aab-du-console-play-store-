@@ -75,6 +75,64 @@ enum class SimliAvatarState {
     ERROR
 }
 
+internal class SimliApiHttpException(
+    val httpCode: Int,
+    val rawBody: String,
+    message: String
+) : IllegalStateException(message)
+
+internal data class SimliTokenAcquisition(
+    val apiKey: String,
+    val sessionToken: String
+)
+
+internal fun isSimliQuotaOrAuthError(httpCode: Int?, messageOrBody: String?): Boolean {
+    if (httpCode != null && httpCode in setOf(401, 402, 403, 429)) {
+        return true
+    }
+    val text = messageOrBody.orEmpty().lowercase()
+    if (text.isBlank()) return false
+    val indicators = listOf(
+        "quota",
+        "credit",
+        "credits",
+        "balance",
+        "insufficient",
+        "payment",
+        "billing",
+        "limit",
+        "exceeded",
+        "rate limit",
+        "too many",
+        "unauthorized",
+        "forbidden",
+        "invalid api",
+        "invalid key",
+        "api key",
+        "expired",
+        "exhausted",
+        "free tier",
+        "max concurrent",
+        "session limit"
+    )
+    return indicators.any { text.contains(it) }
+}
+
+internal fun isSimliKeyFailoverEligible(error: Throwable): Boolean {
+    var current: Throwable? = error
+    while (current != null) {
+        if (current is SimliApiHttpException) {
+            if (isSimliQuotaOrAuthError(current.httpCode, "${current.message} ${current.rawBody}")) {
+                return true
+            }
+        } else if (isSimliQuotaOrAuthError(null, current.message)) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
+}
+
 internal fun resample24kTo16kPcm(pcm24k: ByteArray): ByteArray {
     val inSamples = pcm24k.size / 2
     if (inSamples <= 1) return ByteArray(0)
@@ -366,6 +424,9 @@ class SimliVideoAvatarManager(context: Context) {
     private var activeFaceId: String = ApiKeyManager.SIMLI_SARA_FACE_ID
 
     @Volatile
+    private var currentSessionApiKey: String = ""
+
+    @Volatile
     private var reconnectAttempts: Int = 0
 
     @Volatile
@@ -485,9 +546,9 @@ class SimliVideoAvatarManager(context: Context) {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 ensureWebRtcInitialized()
-                val apiKey = apiKeyManager.getActiveSimliApiKey()
-                if (apiKey.isNotBlank() && !hasFreshIce) {
-                    prefetchedIceServers = requestIceServers(apiKey)
+                val candidateKeys = ApiKeyManager.getOrderedSimliCandidateKeys(context = appContext)
+                if (candidateKeys.isNotEmpty() && !hasFreshIce) {
+                    prefetchedIceServers = requestIceServersWithFailover(candidateKeys)
                     prefetchedIceAtMs = System.currentTimeMillis()
                     Log.d(TAG, "WebRTC et serveurs ICE Simli préchauffés en arrière-plan")
                 }
@@ -503,8 +564,8 @@ class SimliVideoAvatarManager(context: Context) {
         if (isActive.getAndSet(true)) return
         activeFaceId = faceId
 
-        val apiKey = apiKeyManager.getActiveSimliApiKey()
-        if (apiKey.isBlank()) {
+        val candidateKeys = ApiKeyManager.getOrderedSimliCandidateKeys(context = appContext)
+        if (candidateKeys.isEmpty()) {
             isActive.set(false)
             isReadyForAudio.set(false)
             _state.value = SimliAvatarState.KEY_MISSING
@@ -525,16 +586,20 @@ class SimliVideoAvatarManager(context: Context) {
         lastVideoFrameAtMs = 0L
         lastAudioSentToSimliAtMs = 0L
         lastSkipSentAtMs = 0L
+        currentSessionApiKey = ""
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         connectJob = scope.launch {
             try {
-                connectInternal(apiKey, faceId)
+                connectInternal(faceId)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "Connexion Simli échouée : ${t.message}", t)
                 if (isActive.get()) {
+                    if (isSimliKeyFailoverEligible(t)) {
+                        _errorNotice.value = "Quota vidéo Simli épuisé • Voix active"
+                    }
                     scheduleAutoReconnect("Connexion initiale Simli échouée : ${t.message}")
                 }
             }
@@ -620,17 +685,21 @@ class SimliVideoAvatarManager(context: Context) {
                 delay(computeSimliReconnectDelayMs(reconnectAttempts))
                 if (!isActive.get()) return@launch
 
-                val apiKey = apiKeyManager.getActiveSimliApiKey()
-                if (apiKey.isBlank()) {
+                val candidateKeys = ApiKeyManager.getOrderedSimliCandidateKeys(context = appContext)
+                if (candidateKeys.isEmpty()) {
                     _state.value = SimliAvatarState.KEY_MISSING
                     return@launch
                 }
 
-                connectInternal(apiKey, activeFaceId)
+                connectInternal(activeFaceId)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "Tentative reconnexion Simli échouée : ${t.message}")
+                if (isSimliKeyFailoverEligible(t)) {
+                    _errorNotice.value = "Quota vidéo Simli épuisé • Voix active"
+                    retryDelayOverrideMs = 15_000L
+                }
                 retryNeeded = isActive.get()
             } finally {
                 isReconnecting.set(false)
@@ -646,9 +715,47 @@ class SimliVideoAvatarManager(context: Context) {
         }
     }
 
-    private suspend fun connectInternal(apiKey: String, faceId: String) = withContext(Dispatchers.IO) {
+    private fun acquireSessionTokenWithFailover(
+        candidateKeys: List<String>,
+        faceId: String
+    ): SimliTokenAcquisition {
+        if (candidateKeys.isEmpty()) {
+            throw IllegalStateException("Aucune clé Simli configurée")
+        }
+        var lastError: Throwable? = null
+        candidateKeys.forEachIndexed { index, candidateKey ->
+            try {
+                val token = requestSessionToken(candidateKey, faceId)
+                currentSessionApiKey = candidateKey
+                if (index > 0) {
+                    Log.i(TAG, "Bascule Simli réussie vers la clé #${index + 1}")
+                }
+                return SimliTokenAcquisition(apiKey = candidateKey, sessionToken = token)
+            } catch (t: Throwable) {
+                lastError = t
+                val httpCode = (t as? SimliApiHttpException)?.httpCode
+                if (isSimliKeyFailoverEligible(t)) {
+                    ApiKeyManager.markSimliKeyFailure(candidateKey, httpCode, t.message)
+                    Log.w(
+                        TAG,
+                        "Clé Simli #${index + 1} indisponible (HTTP ${httpCode ?: "?"}) -> bascule automatique vers la clé suivante"
+                    )
+                } else {
+                    throw t
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("Toutes les clés Simli ont atteint leur quota")
+    }
+
+    private suspend fun connectInternal(faceId: String) = withContext(Dispatchers.IO) {
         ensureWebRtcInitialized()
         if (!isActive.get()) return@withContext
+
+        val candidateKeys = ApiKeyManager.getOrderedSimliCandidateKeys(context = appContext)
+        if (candidateKeys.isEmpty()) {
+            throw IllegalStateException("Aucune clé Simli configurée")
+        }
 
         val now = System.currentTimeMillis()
         val cachedIce = prefetchedIceServers?.takeIf { (now - prefetchedIceAtMs) < 240_000L }
@@ -658,13 +765,15 @@ class SimliVideoAvatarManager(context: Context) {
         // Repli uniquement si le serveur rejette explicitement l'offre VP8-only.
         for (softwareCodecsOnly in listOf(true, false)) {
             if (!isActive.get()) return@withContext
-            val tokenDeferred = async { requestSessionToken(apiKey, faceId) }
+            val latestCandidates = ApiKeyManager.getOrderedSimliCandidateKeys(context = appContext)
+                .ifEmpty { candidateKeys }
+            val tokenDeferred = async { acquireSessionTokenWithFailover(latestCandidates, faceId) }
             try {
                 val iceServersDeferred = if (cachedIce != null && softwareCodecsOnly) {
                     CompletableDeferred(cachedIce)
                 } else {
                     async {
-                        requestIceServers(apiKey).also {
+                        requestIceServersWithFailover(latestCandidates).also {
                             prefetchedIceServers = it
                             prefetchedIceAtMs = System.currentTimeMillis()
                         }
@@ -691,14 +800,14 @@ class SimliVideoAvatarManager(context: Context) {
                 prefetchedIceServers = null
                 prefetchedIceAtMs = 0L
                 cleanupConnectionOnly()
-                if (!softwareCodecsOnly || !isActive.get()) break
+                if (isSimliKeyFailoverEligible(t) || !softwareCodecsOnly || !isActive.get()) break
             }
         }
         if (lastError != null) throw lastError
     }
 
     private suspend fun connectWithPeerOffer(
-        tokenDeferred: kotlinx.coroutines.Deferred<String>,
+        tokenDeferred: kotlinx.coroutines.Deferred<SimliTokenAcquisition>,
         iceServers: List<PeerConnection.IceServer>,
         softwareCodecsOnly: Boolean
     ) = withContext(Dispatchers.IO) {
@@ -730,6 +839,7 @@ class SimliVideoAvatarManager(context: Context) {
                 val trimmed = text.trim()
                 when {
                     trimmed == "START" -> {
+                        ApiKeyManager.markSimliKeySuccess(currentSessionApiKey)
                         isReadyForAudio.set(true)
                         // 160ms de silence initial (16kHz * 2 octets * 0.16s) pour amorcer le flux vidéo WebRTC
                         try {
@@ -787,8 +897,13 @@ class SimliVideoAvatarManager(context: Context) {
                                 ?: obj["detail"]?.jsonPrimitive?.contentOrNull
                             if (!errDetail.isNullOrBlank()) {
                                 Log.w(TAG, "Simli WS error: $errDetail")
+                                if (isSimliQuotaOrAuthError(null, errDetail)) {
+                                    ApiKeyManager.markSimliKeyFailure(currentSessionApiKey, null, errDetail)
+                                }
                                 if (!answerDeferred.isCompleted) {
                                     answerDeferred.completeExceptionally(IllegalStateException(errDetail))
+                                } else if (isActive.get() && isSimliQuotaOrAuthError(null, errDetail)) {
+                                    scheduleAutoReconnect("Quota/erreur Simli WS : $errDetail")
                                 }
                             }
                         } catch (t: Throwable) {
@@ -800,6 +915,10 @@ class SimliVideoAvatarManager(context: Context) {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w(TAG, "Simli WebSocket failure: ${t.message}")
+                val code = response?.code
+                if (isSimliQuotaOrAuthError(code, t.message)) {
+                    ApiKeyManager.markSimliKeyFailure(currentSessionApiKey, code, t.message)
+                }
                 val duringSetup = !answerDeferred.isCompleted
                 if (!wsOpenDeferred.isCompleted) wsOpenDeferred.completeExceptionally(t)
                 if (!answerDeferred.isCompleted) answerDeferred.completeExceptionally(t)
@@ -811,6 +930,9 @@ class SimliVideoAvatarManager(context: Context) {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 isReadyForAudio.set(false)
+                if (isSimliQuotaOrAuthError(code, reason)) {
+                    ApiKeyManager.markSimliKeyFailure(currentSessionApiKey, code, reason)
+                }
                 if (isActive.get() && answerDeferred.isCompleted) {
                     scheduleAutoReconnect("WebSocket Simli fermé ($code)")
                 }
@@ -819,7 +941,9 @@ class SimliVideoAvatarManager(context: Context) {
 
         // Ouvre le WebSocket dès que le token arrive, en parallèle de createOffer + collecte ICE
         val wsDeferred = async {
-            val sessionToken = tokenDeferred.await()
+            val acquisition = tokenDeferred.await()
+            currentSessionApiKey = acquisition.apiKey
+            val sessionToken = acquisition.sessionToken
             if (!isActive.get()) throw CancellationException("Simli arrêté")
             val encodedToken = URLEncoder.encode(sessionToken, "UTF-8")
             val wsUrl = "$SIMLI_WS_BASE/compose/webrtc/p2p?session_token=$encodedToken"
@@ -1103,7 +1227,11 @@ class SimliVideoAvatarManager(context: Context) {
         httpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IllegalStateException("Simli token HTTP ${resp.code}: ${raw.take(180)}")
+                throw SimliApiHttpException(
+                    httpCode = resp.code,
+                    rawBody = raw,
+                    message = "Simli token HTTP ${resp.code}: ${raw.take(180)}"
+                )
             }
             val root = jsonParser.parseToJsonElement(raw).jsonObject
             val token = root["session_token"]?.jsonPrimitive?.contentOrNull
@@ -1115,7 +1243,20 @@ class SimliVideoAvatarManager(context: Context) {
         }
     }
 
-    private fun requestIceServers(apiKey: String): List<PeerConnection.IceServer> {
+    private fun requestIceServersWithFailover(candidateKeys: List<String>): List<PeerConnection.IceServer> {
+        for (key in candidateKeys) {
+            val servers = requestIceServers(key, failSilentlyOnAuth = false)
+            if (servers != null) {
+                return servers
+            }
+        }
+        return listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
+    }
+
+    private fun requestIceServers(
+        apiKey: String,
+        failSilentlyOnAuth: Boolean = true
+    ): List<PeerConnection.IceServer>? {
         val result = mutableListOf<PeerConnection.IceServer>()
         try {
             val req = Request.Builder()
@@ -1146,6 +1287,9 @@ class SimliVideoAvatarManager(context: Context) {
                             result.add(builder.createIceServer())
                         }
                     }
+                } else if (!failSilentlyOnAuth && isSimliQuotaOrAuthError(resp.code, null)) {
+                    ApiKeyManager.markSimliKeyFailure(apiKey, resp.code, "ICE HTTP ${resp.code}")
+                    return null
                 }
             }
         } catch (t: Throwable) {

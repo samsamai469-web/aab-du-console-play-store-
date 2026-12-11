@@ -72,6 +72,24 @@ android {
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
         buildConfigField("String", "ENV_SIMLI_API_KEY", "\"$envSimliKey\"")
+
+        val envBackupSimliKeysList = buildList {
+            val combinedRaw = providers.environmentVariable("SIMLI_BACKUP_API_KEYS").orNull
+                ?: providers.gradleProperty("SIMLI_BACKUP_API_KEYS").orNull
+                ?: ""
+            if (combinedRaw.isNotBlank()) add(combinedRaw)
+            for (idx in 2..10) {
+                val keyVar = providers.environmentVariable("SIMLI_API_KEY_$idx").orNull
+                    ?: providers.gradleProperty("SIMLI_API_KEY_$idx").orNull
+                    ?: ""
+                if (keyVar.isNotBlank()) add(keyVar)
+            }
+        }
+        val envSimliBackupKeys = envBackupSimliKeysList.joinToString(",")
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "ENV_SIMLI_BACKUP_API_KEYS", "\"$envSimliBackupKeys\"")
     }
 
     // ==========================================

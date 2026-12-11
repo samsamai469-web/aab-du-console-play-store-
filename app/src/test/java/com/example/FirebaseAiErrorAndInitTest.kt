@@ -221,4 +221,64 @@ class FirebaseAiErrorAndInitTest {
         assertFalse(com.example.data.remote.GoogleGeminiDirectClient.isKeyFailoverEligible(nonKey400))
         assertFalse(com.example.data.remote.GoogleGeminiDirectClient.isKeyFailoverEligible(overload503))
     }
+
+    @Test
+    fun apiKeyManager_supportsPoolOfTenSimliKeysAndQuotaCooldownRotation() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = ApiKeyManager(context)
+        manager.clearSimliApiKey()
+        manager.clearSimliBackupApiKeys()
+        ApiKeyManager.clearSimliKeyCooldowns()
+
+        val primary = "simliKey01"
+        val backupListRaw = (2..12).joinToString(";") { idx -> "simliKey${idx.toString().padStart(2, '0')}" }
+        manager.saveSimliApiKey(primary)
+        manager.saveSimliBackupApiKeysRaw("MY_SIMLI_API_KEY;$primary;$backupListRaw")
+
+        val pool = manager.getSimliApiKeyPool()
+        assertEquals(10, pool.size)
+        assertEquals(10, manager.getSimliKeyPoolCount())
+        assertEquals(primary, pool.first())
+        assertEquals("simliKey10", pool.last())
+        assertFalse(pool.contains("MY_SIMLI_API_KEY"))
+
+        // Clé active initiale = clé #1
+        assertEquals(primary, manager.getActiveSimliApiKey())
+
+        // Si le quota Simli de la clé #1 est épuisé (HTTP 402 ou 429), bascule automatique vers la clé #2
+        ApiKeyManager.markSimliKeyFailure(primary, httpCode = 402, errorDetail = "Insufficient credits")
+        assertEquals("simliKey02", manager.getActiveSimliApiKey())
+
+        // Si la clé #2 échoue à son tour (429), bascule vers la clé #3
+        ApiKeyManager.markSimliKeyFailure("simliKey02", httpCode = 429, errorDetail = "Quota exceeded")
+        val candidates = ApiKeyManager.getOrderedSimliCandidateKeys(preferredKey = primary, context = context)
+        assertEquals("simliKey03", candidates.first())
+        assertFalse(candidates.contains(primary))
+        assertFalse(candidates.contains("simliKey02"))
+        assertEquals(8, candidates.size)
+
+        // Réinitialisation après succès
+        ApiKeyManager.markSimliKeySuccess(primary)
+        assertEquals(primary, manager.getActiveSimliApiKey())
+
+        ApiKeyManager.clearSimliKeyCooldowns()
+        manager.clearSimliApiKey()
+        manager.clearSimliBackupApiKeys()
+    }
+
+    @Test
+    fun simliManager_identifiesQuotaAndAuthErrorsForAutomaticFailover() {
+        assertTrue(com.example.util.isSimliQuotaOrAuthError(402, "Payment Required"))
+        assertTrue(com.example.util.isSimliQuotaOrAuthError(429, "Rate limit exceeded"))
+        assertTrue(com.example.util.isSimliQuotaOrAuthError(401, "Unauthorized"))
+        assertTrue(com.example.util.isSimliQuotaOrAuthError(403, "Forbidden"))
+        assertTrue(com.example.util.isSimliQuotaOrAuthError(400, "Insufficient balance on account"))
+        assertTrue(com.example.util.isSimliQuotaOrAuthError(null, "Session limit reached for free tier"))
+        assertFalse(com.example.util.isSimliQuotaOrAuthError(500, "Temporary internal server hiccup"))
+
+        val simli402 = com.example.util.SimliApiHttpException(402, "{\"detail\":\"Insufficient credits\"}", "Simli token HTTP 402")
+        val netErr = UnknownHostException("api.simli.ai")
+        assertTrue(com.example.util.isSimliKeyFailoverEligible(simli402))
+        assertFalse(com.example.util.isSimliKeyFailoverEligible(netErr))
+    }
 }

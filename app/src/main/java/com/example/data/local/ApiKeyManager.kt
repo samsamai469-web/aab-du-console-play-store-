@@ -231,15 +231,61 @@ class ApiKeyManager(context: Context) {
         return if (!customModel.isNullOrBlank()) customModel else DEFAULT_HUGGINGFACE_MOORE_MODEL
     }
 
-    fun getActiveSimliApiKey(): String = resolveSimliApiKey()
+    fun getActiveSimliApiKey(): String = resolveSimliApiKey(appContext)
+
+    fun getSimliApiKeyPool(): List<String> = resolveSimliApiKeyPool(appContext)
+
+    fun getSimliKeyPoolCount(): Int = resolveSimliApiKeyPool(appContext).size
 
     fun isSimliConfigured(): Boolean = getActiveSimliApiKey().isNotBlank()
+
+    fun saveSimliApiKey(key: String) {
+        val cleaned = parseSimliKeyList(key).take(MAX_SIMLI_KEY_POOL_SIZE)
+        if (cleaned.isEmpty()) {
+            clearSimliApiKey()
+        } else {
+            prefs.edit().putString(KEY_CUSTOM_SIMLI_API_KEY, cleaned.joinToString(",")).apply()
+            cleaned.forEach { simliKeyCooldowns.remove(it) }
+        }
+    }
+
+    fun clearSimliApiKey() {
+        prefs.edit().remove(KEY_CUSTOM_SIMLI_API_KEY).apply()
+    }
+
+    fun saveSimliBackupApiKeys(keys: List<String>) {
+        val cleaned = keys
+            .flatMap { parseSimliKeyList(it) }
+            .distinct()
+            .take(MAX_SIMLI_KEY_POOL_SIZE)
+        if (cleaned.isEmpty()) {
+            clearSimliBackupApiKeys()
+        } else {
+            prefs.edit().putString(KEY_CUSTOM_SIMLI_BACKUP_KEYS, cleaned.joinToString(",")).apply()
+            cleaned.forEach { simliKeyCooldowns.remove(it) }
+        }
+    }
+
+    fun saveSimliBackupApiKeysRaw(rawKeys: String) {
+        saveSimliBackupApiKeys(parseSimliKeyList(rawKeys))
+    }
+
+    fun getSavedCustomSimliBackupKeys(): List<String> {
+        val raw = prefs.getString(KEY_CUSTOM_SIMLI_BACKUP_KEYS, null)
+        return parseSimliKeyList(raw)
+    }
+
+    fun clearSimliBackupApiKeys() {
+        prefs.edit().remove(KEY_CUSTOM_SIMLI_BACKUP_KEYS).apply()
+    }
 
     companion object {
         private const val PREFS_NAME = "sam_ai_api_keys"
         private const val KEY_CUSTOM_GEMINI_API_KEY = "custom_gemini_api_key"
         private const val KEY_CUSTOM_GEMINI_BACKUP_KEYS = "custom_gemini_backup_keys"
         private const val KEY_CUSTOM_GEMINI_LIVE_API_KEY = "custom_gemini_live_api_key"
+        private const val KEY_CUSTOM_SIMLI_API_KEY = "custom_simli_api_key"
+        private const val KEY_CUSTOM_SIMLI_BACKUP_KEYS = "custom_simli_backup_keys"
         private const val KEY_CUSTOM_OPENAI_API_KEY = "custom_openai_api_key"
         private const val KEY_SERVER_OPENAI_API_KEY = "server_openai_api_key"
         private const val KEY_SERVER_GEMINI_API_KEY = "server_gemini_api_key"
@@ -247,9 +293,13 @@ class ApiKeyManager(context: Context) {
         private const val KEY_CUSTOM_HF_MOORE_MODEL = "custom_hf_moore_model"
 
         const val MAX_GEMINI_KEY_POOL_SIZE = 10
+        const val MAX_SIMLI_KEY_POOL_SIZE = 10
         private const val QUOTA_COOLDOWN_MS = 90_000L
         private const val AUTH_ERROR_COOLDOWN_MS = 900_000L
+        private const val SIMLI_QUOTA_COOLDOWN_MS = 1_800_000L
+        private const val SIMLI_AUTH_ERROR_COOLDOWN_MS = 900_000L
         private val keyCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        private val simliKeyCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
         private const val SERVER_CONFIG_URL =
             "https://firestore.googleapis.com/v1/projects/sam-traduction/databases/(default)/documents/app_config/server_ai_config"
@@ -265,6 +315,7 @@ class ApiKeyManager(context: Context) {
                 .trim()
             if (cleaned.isBlank() ||
                 cleaned == "MY_SIMLI_API_KEY" ||
+                cleaned == "MY_SIMLI_BACKUP_API_KEYS" ||
                 cleaned.equals("null", ignoreCase = true) ||
                 cleaned.equals("undefined", ignoreCase = true)
             ) {
@@ -273,19 +324,106 @@ class ApiKeyManager(context: Context) {
             return cleaned
         }
 
-        fun resolveSimliApiKey(): String {
-            val fromSecrets = try {
-                cleanValidSimliKey(BuildConfig.SIMLI_API_KEY)
-            } catch (_: Throwable) {
-                ""
-            }
-            if (fromSecrets.isNotBlank()) return fromSecrets
+        internal fun parseSimliKeyList(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(',', ';', '\n', '\r', ' ')
+                .map { cleanValidSimliKey(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+        }
 
-            return try {
-                cleanValidSimliKey(BuildConfig.ENV_SIMLI_API_KEY)
-            } catch (_: Throwable) {
-                ""
+        fun readBuildConfigSimliKeys(): List<String> {
+            val collected = LinkedHashSet<String>()
+            collected.addAll(parseSimliKeyList(readBuildConfigFieldSafe("SIMLI_API_KEY")))
+            collected.addAll(parseSimliKeyList(readBuildConfigFieldSafe("ENV_SIMLI_API_KEY")))
+            return collected.toList()
+        }
+
+        fun readBuildConfigBackupSimliKeys(): List<String> {
+            val collected = LinkedHashSet<String>()
+            for (idx in 2..MAX_SIMLI_KEY_POOL_SIZE) {
+                collected.addAll(parseSimliKeyList(readBuildConfigFieldSafe("SIMLI_API_KEY_$idx")))
             }
+            collected.addAll(parseSimliKeyList(readBuildConfigFieldSafe("SIMLI_BACKUP_API_KEYS")))
+            collected.addAll(parseSimliKeyList(readBuildConfigFieldSafe("ENV_SIMLI_BACKUP_API_KEYS")))
+            return collected.toList()
+        }
+
+        fun resolveSimliApiKeyPool(context: Context? = sharedAppContext): List<String> {
+            val ctx = context ?: sharedAppContext
+            val pool = LinkedHashSet<String>()
+
+            if (ctx != null) {
+                try {
+                    val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    pool.addAll(parseSimliKeyList(prefs.getString(KEY_CUSTOM_SIMLI_API_KEY, null)))
+                    pool.addAll(parseSimliKeyList(prefs.getString(KEY_CUSTOM_SIMLI_BACKUP_KEYS, null)))
+                } catch (_: Throwable) {}
+            }
+
+            pool.addAll(readBuildConfigSimliKeys())
+            pool.addAll(readBuildConfigBackupSimliKeys())
+
+            return pool.take(MAX_SIMLI_KEY_POOL_SIZE)
+        }
+
+        fun isSimliKeyInCooldown(apiKey: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+            val until = simliKeyCooldowns[apiKey] ?: return false
+            if (until <= nowMs) {
+                simliKeyCooldowns.remove(apiKey)
+                return false
+            }
+            return true
+        }
+
+        fun markSimliKeyFailure(apiKey: String, httpCode: Int? = null, errorDetail: String? = null) {
+            val clean = cleanValidSimliKey(apiKey)
+            if (clean.isBlank()) return
+            val detailLower = errorDetail.orEmpty().lowercase()
+            val isAuth = httpCode == 401 || httpCode == 403 ||
+                detailLower.contains("unauthorized") ||
+                detailLower.contains("forbidden") ||
+                detailLower.contains("invalid api") ||
+                detailLower.contains("invalid key")
+            val durationMs = if (isAuth) SIMLI_AUTH_ERROR_COOLDOWN_MS else SIMLI_QUOTA_COOLDOWN_MS
+            simliKeyCooldowns[clean] = System.currentTimeMillis() + durationMs
+        }
+
+        fun markSimliKeySuccess(apiKey: String) {
+            val clean = cleanValidSimliKey(apiKey)
+            if (clean.isNotBlank()) {
+                simliKeyCooldowns.remove(clean)
+            }
+        }
+
+        fun clearSimliKeyCooldowns() {
+            simliKeyCooldowns.clear()
+        }
+
+        fun getOrderedSimliCandidateKeys(
+            preferredKey: String? = null,
+            context: Context? = sharedAppContext
+        ): List<String> {
+            val nowMs = System.currentTimeMillis()
+            val combined = LinkedHashSet<String>()
+            val cleanPreferred = cleanValidSimliKey(preferredKey)
+            if (cleanPreferred.isNotBlank()) {
+                combined.add(cleanPreferred)
+            }
+            combined.addAll(resolveSimliApiKeyPool(context))
+            val allKeys = combined.take(MAX_SIMLI_KEY_POOL_SIZE)
+            if (allKeys.isEmpty()) return emptyList()
+
+            val healthy = allKeys.filter { !isSimliKeyInCooldown(it, nowMs) }
+            if (healthy.isNotEmpty()) return healthy
+
+            // Si toutes les clés Simli ont épuisé leur quota ou sont en pause, garder la plus proche de récupérer en dernier recours
+            val earliestRecovery = allKeys.minByOrNull { simliKeyCooldowns[it] ?: 0L }
+            return listOfNotNull(earliestRecovery)
+        }
+
+        fun resolveSimliApiKey(context: Context? = sharedAppContext): String {
+            return getOrderedSimliCandidateKeys(context = context).firstOrNull().orEmpty()
         }
 
         private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
