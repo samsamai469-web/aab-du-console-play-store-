@@ -58,7 +58,8 @@ class GoogleGeminiLiveCallManager(
     private val onAiAudioPcm24k: ((ByteArray) -> Unit)? = null,
     private val isExternalAvatarAudioActive: () -> Boolean = { false },
     private val isExternalAvatarSpeaking: () -> Boolean = { false },
-    private val onInterruptExternalAvatar: () -> Unit = {}
+    private val onInterruptExternalAvatar: () -> Unit = {},
+    private val onControlSignalDetected: (userText: String, aiRawText: String) -> Unit = { _, _ -> }
 ) {
     companion object {
         private const val TAG = "GeminiLiveCall"
@@ -191,6 +192,9 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
     private var lastVoiceOrAiActivityAtMs: Long = 0L
 
     @Volatile
+    private var lastMicAudioSentAtMs: Long = 0L
+
+    @Volatile
     private var liveReconnectAttempts: Int = 0
 
     private val postPlaybackEchoGuardMs = 220L
@@ -238,6 +242,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         sessionReadyAtMs = 0L
         playbackFinishTimeMs = 0L
         lastAiServerActivityMs = 0L
+        lastMicAudioSentAtMs = 0L
         currentUserTranscriptBuilder.clear()
         currentAiTranscriptBuilder.clear()
 
@@ -299,6 +304,8 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                 append("PERSONA EN APPEL VOCAL : Tu es Sam AI, un jeune homme dynamique, chaleureux et précis. Utilise toujours les accords masculins (« je suis attentif », « je suis prêt », « je suis content »). Si l'utilisateur demande ton nom, dis « Je m'appelle Sam AI ».\n\n")
             }
             append(SAM_AI_LIVE_INSTRUCTIONS.trim())
+            append("\n")
+            append(VoiceCallControlAndModeration.LIVE_CONTROL_AND_MODERATION_INSTRUCTIONS.trim())
             if (liveHeadlines.isNotBlank()) {
                 append("\n\nACTUALITÉS EN DIRECT :\n")
                 append(liveHeadlines.take(800))
@@ -528,6 +535,9 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                     currentUserTranscriptBuilder.clear()
                     currentAiTranscriptBuilder.clear()
                     mainHandler.post {
+                        if (finalUser.isNotBlank() || finalAiRaw.isNotBlank()) {
+                            onControlSignalDetected(finalUser, finalAiRaw)
+                        }
                         if (finalAi.isNotBlank()) {
                             onTurnCompleted(finalUser, finalAi)
                         }
@@ -570,8 +580,10 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         }
 
         val inputChunk = msg.inputTranscription
-        if (inputChunk.isNotEmpty() && !isAiSpeakingOrEchoGuardActive()) {
-            lastVoiceOrAiActivityAtMs = System.currentTimeMillis()
+        val nowMs = System.currentTimeMillis()
+        val awaitingRecentMicTranscription = lastMicAudioSentAtMs > 0L && (nowMs - lastMicAudioSentAtMs) <= 3_500L
+        if (inputChunk.isNotEmpty() && (!isAiSpeakingOrEchoGuardActive(nowMs) || awaitingRecentMicTranscription)) {
+            lastVoiceOrAiActivityAtMs = nowMs
             if (!isResponseInProgress.get() && !acceptingAiAudio.get()) {
                 isPlaybackManuallyCancelled.set(false)
                 thinkingWatchdogJob?.cancel()
@@ -630,6 +642,9 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
             }
 
             mainHandler.post {
+                if (finalUser.isNotBlank() || finalAiRaw.isNotBlank()) {
+                    onControlSignalDetected(finalUser, finalAiRaw)
+                }
                 if (finalAi.isNotBlank()) {
                     onTurnCompleted(finalUser, finalAi)
                 }
@@ -887,6 +902,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                             val packet = batchBuffer.copyOfRange(0, batchOffset)
                             batchOffset = 0
                             try {
+                                lastMicAudioSentAtMs = System.currentTimeMillis()
                                 val ok = session.sendAudioRealtime(
                                     pcmBytes = packet,
                                     mimeType = "audio/pcm;rate=$INPUT_SAMPLE_RATE"
@@ -1240,7 +1256,8 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
     }
 
     private fun sanitizeSamAiPersona(raw: String): String {
-        var cleaned = raw
+        val withoutControlTags = VoiceCallControlAndModeration.parseAiControlTags(raw).cleanSpokenText
+        var cleaned = withoutControlTags
             .replace(Regex("(?i)\\[[^\\]]{1,60}\\]"), " ")
             .replace(Regex("(?i)\\bvoix\\s+masculine(\\s+claire)?(\\s+et\\s+phon[ée]tiques?)?\\s*[:\\-,]?\\s*"), "")
             .replace(Regex("(?i)^\\s*(phon[ée]tiques?|didascalie)\\s*[:\\-,]?\\s*"), "")

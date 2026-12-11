@@ -81,13 +81,15 @@ data class DirectSpeechConfig(
 data class DirectGenerationResult(
     val text: String,
     val audioChunks: List<Pair<String, ByteArray>> = emptyList(),
-    val sources: List<WebSource> = emptyList()
+    val sources: List<WebSource> = emptyList(),
+    val safetyBlocked: Boolean = false
 )
 
 data class DirectStreamChunk(
     val text: String = "",
     val audioChunks: List<Pair<String, ByteArray>> = emptyList(),
-    val sources: List<WebSource> = emptyList()
+    val sources: List<WebSource> = emptyList(),
+    val safetyBlocked: Boolean = false
 )
 
 data class DirectLiveServerEvent(
@@ -400,8 +402,20 @@ object GoogleGeminiDirectClient {
             throw GeminiApiHttpException(code, status, msg, chunkJson)
         }
 
-        val candidates = root["candidates"] as? JsonArray ?: return DirectStreamChunk()
-        val firstCand = candidates.firstOrNull()?.jsonObject ?: return DirectStreamChunk()
+        val blockReason = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val candidates = root["candidates"] as? JsonArray
+        val firstCand = candidates?.firstOrNull()?.jsonObject
+        val finishReason = firstCand?.get("finishReason")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val isSafetyBlocked = listOf(blockReason, finishReason).any { reason ->
+            reason.equals("SAFETY", ignoreCase = true) ||
+                reason.equals("PROHIBITED_CONTENT", ignoreCase = true) ||
+                reason.equals("IMAGE_SAFETY", ignoreCase = true) ||
+                reason.equals("IMAGE_PROHIBITED_CONTENT", ignoreCase = true) ||
+                reason.equals("SEXUALLY_EXPLICIT", ignoreCase = true)
+        }
+        if (firstCand == null) {
+            return DirectStreamChunk(safetyBlocked = isSafetyBlocked)
+        }
 
         val textBuilder = StringBuilder()
         val audioList = mutableListOf<Pair<String, ByteArray>>()
@@ -459,7 +473,8 @@ object GoogleGeminiDirectClient {
         return DirectStreamChunk(
             text = textBuilder.toString(),
             audioChunks = audioList,
-            sources = sources
+            sources = sources,
+            safetyBlocked = isSafetyBlocked
         )
     }
 
@@ -543,7 +558,8 @@ object GoogleGeminiDirectClient {
                     DirectGenerationResult(
                         text = parsed.text,
                         audioChunks = parsed.audioChunks,
-                        sources = parsed.sources
+                        sources = parsed.sources,
+                        safetyBlocked = parsed.safetyBlocked
                     )
                 }
                 com.example.data.local.ApiKeyManager.markGeminiKeySuccess(keyToUse)

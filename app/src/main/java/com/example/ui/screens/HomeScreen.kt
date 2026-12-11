@@ -66,9 +66,7 @@ fun HomeScreen(
     val scrollState = rememberScrollState()
     val appLanguage by viewModel.appLanguage.collectAsState()
 
-    // --- ÉTAT MODAL SAM AI ASSISTANT (GOOGLE GEMINI) ---
-    var showSamAiModal by remember { mutableStateOf(false) }
-    var initialAiQuestion by remember { mutableStateOf<String?>(null) }
+    // Navigation vers la modale SAM AI gérée par le ViewModel (pour maintenir l'appel actif entre les écrans)
 
     // --- 1. ÉTAT DU CARROUSEL MOORÉ ---
     val mooreVisualItems by viewModel.visualItems.collectAsState()
@@ -220,8 +218,7 @@ fun HomeScreen(
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = {
-                    initialAiQuestion = null
-                    showSamAiModal = true
+                    viewModel.openSamAiModal(null)
                 },
                 icon = {
                     Icon(
@@ -620,19 +617,6 @@ fun HomeScreen(
         }
     }
 
-        // Modal Assistant SAM AI Google Gemini
-        if (showSamAiModal) {
-            com.example.ui.components.SamAiGeminiAssistantModal(
-                viewModel = viewModel,
-                ttsManager = ttsManager,
-                onDismiss = {
-                    viewModel.clearSamAiChat(deleteFromFirebase = true)
-                    showSamAiModal = false
-                    initialAiQuestion = null
-                },
-                initialQuestion = initialAiQuestion
-            )
-        }
     }
 }
 

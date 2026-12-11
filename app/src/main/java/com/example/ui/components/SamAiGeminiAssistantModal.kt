@@ -87,6 +87,7 @@ import kotlin.math.sin
 fun SamAiGeminiAssistantModal(
     viewModel: SamAiViewModel,
     ttsManager: TtsManager,
+    isOverlayVisible: Boolean = true,
     onDismiss: () -> Unit,
     initialQuestion: String? = null
 ) {
@@ -122,6 +123,15 @@ fun SamAiGeminiAssistantModal(
     var liveCallStatusNotice by remember { mutableStateOf<String?>(null) }
     var isCallNoticeError by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
+    var completedCallTurnCount by remember { mutableIntStateOf(0) }
+    var marriageProposalCount by remember { mutableIntStateOf(0) }
+    var lastCapturedUserTurnDraft by remember { mutableStateOf("") }
+    var isSafetyHangupTriggered by remember { mutableStateOf(false) }
+    var pendingAutoHangupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var pendingNavigationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val controlSignalHandlerRef = remember {
+        java.util.concurrent.atomic.AtomicReference<(String, String) -> Unit>({ _, _ -> })
+    }
 
     var dialogRootView by remember { mutableStateOf<android.view.View?>(null) }
 
@@ -167,6 +177,9 @@ fun SamAiGeminiAssistantModal(
                     isCallNoticeError = true
                     liveCallStatusNotice = errMsg
                 }
+            },
+            onControlSignalDetected = { userText, aiRawText ->
+                controlSignalHandlerRef.get().invoke(userText, aiRawText)
             }
         )
     }
@@ -226,6 +239,9 @@ fun SamAiGeminiAssistantModal(
             },
             onInterruptExternalAvatar = {
                 simliManager.skipPendingAudio()
+            },
+            onControlSignalDetected = { userText, aiRawText ->
+                controlSignalHandlerRef.get().invoke(userText, aiRawText)
             }
         )
         manager
@@ -235,8 +251,8 @@ fun SamAiGeminiAssistantModal(
         simliManager.prefetch()
     }
 
-    LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized) {
-        if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized) {
+    LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized, isOverlayVisible) {
+        if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible) {
             simliManager.start()
         } else {
             simliManager.stop()
@@ -272,7 +288,11 @@ fun SamAiGeminiAssistantModal(
 
     LaunchedEffect(directVideoUserTranscript, isUsingFallbackRest, isVoiceCallActive) {
         if (isVoiceCallActive && isUsingFallbackRest) {
-            liveUserDraft = directVideoUserTranscript.trim()
+            val clean = directVideoUserTranscript.trim()
+            liveUserDraft = clean
+            if (clean.isNotBlank()) {
+                lastCapturedUserTurnDraft = clean
+            }
         }
     }
 
@@ -299,6 +319,7 @@ fun SamAiGeminiAssistantModal(
                 liveUserDraft = ""
             } else {
                 liveUserDraft = cleanTranscript
+                lastCapturedUserTurnDraft = cleanTranscript
             }
         }
     }
@@ -325,8 +346,14 @@ fun SamAiGeminiAssistantModal(
         liveCallState = VoiceCallState.CONNECTING
         isVideoCallMode = false
         latestVideoFrameRef.set(null)
+        completedCallTurnCount = 0
+        marriageProposalCount = 0
+        isSafetyHangupTriggered = false
+        pendingAutoHangupJob?.cancel()
+        pendingNavigationJob?.cancel()
         isVoiceCallMinimized = false
         isVoiceCallActive = true
+        viewModel.updateBackgroundVoiceCallMuted(false)
         realtimeManager.setMuted(false)
         realtimeManager.startCall(videoMode = false)
     }
@@ -353,28 +380,166 @@ fun SamAiGeminiAssistantModal(
         isCallNoticeError = false
         liveCallState = VoiceCallState.CONNECTING
         isVideoCallMode = true
+        completedCallTurnCount = 0
+        marriageProposalCount = 0
+        isSafetyHangupTriggered = false
+        pendingAutoHangupJob?.cancel()
+        pendingNavigationJob?.cancel()
         isVoiceCallMinimized = false
         isVoiceCallActive = true
+        viewModel.updateBackgroundVoiceCallMuted(false)
         realtimeManager.setMuted(false)
         realtimeManager.startCall(videoMode = true)
     }
 
     val hangUpLiveCall = {
+        pendingAutoHangupJob?.cancel()
+        pendingAutoHangupJob = null
+        pendingNavigationJob?.cancel()
+        pendingNavigationJob = null
         isVoiceCallActive = false
         isVoiceCallMinimized = false
         isVideoCallMode = false
         latestVideoFrameRef.set(null)
         isUsingFallbackRest = false
         isLiveMicMuted = false
+        completedCallTurnCount = 0
+        marriageProposalCount = 0
+        lastCapturedUserTurnDraft = ""
+        isSafetyHangupTriggered = false
         liveUserDraft = ""
         liveAiDraft = ""
         liveCallStatusNotice = null
         isCallNoticeError = false
+        viewModel.clearBackgroundCallOnly()
         directVideoCallManager.stopCall()
         realtimeManager.stopCall()
         simliManager.stop()
         speechManager.reset()
         ttsManager.stop()
+    }
+
+    val scheduleCallHangup: (
+        reason: com.example.util.CallEndReason,
+        delayMs: Long,
+        noticeText: String?,
+        toastText: String?
+    ) -> Unit = { reason, delayMs, noticeText, toastText ->
+        if (!isSafetyHangupTriggered && isVoiceCallActive) {
+            isSafetyHangupTriggered = true
+            val isErrorReason = reason == com.example.util.CallEndReason.SEXUAL_CONTENT ||
+                reason == com.example.util.CallEndReason.INDECENT_CAMERA ||
+                reason == com.example.util.CallEndReason.MARRIAGE_PERSISTENCE
+            if (!noticeText.isNullOrBlank()) {
+                liveCallStatusNotice = noticeText
+                isCallNoticeError = isErrorReason
+            }
+            if (!toastText.isNullOrBlank()) {
+                Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+            }
+            pendingAutoHangupJob?.cancel()
+            pendingAutoHangupJob = scope.launch {
+                kotlinx.coroutines.delay(delayMs)
+                hangUpLiveCall()
+                if (!isOverlayVisible) {
+                    viewModel.closeSamAiModal(clearChat = true)
+                }
+            }
+        }
+    }
+
+    controlSignalHandlerRef.set { userText, aiRawText ->
+        if (!isVoiceCallActive) return@set
+        val effectiveUserText = userText.ifBlank { lastCapturedUserTurnDraft }
+        lastCapturedUserTurnDraft = ""
+
+        val parsedAi = com.example.util.VoiceCallControlAndModeration.parseAiControlTags(aiRawText)
+        val moderation = com.example.util.VoiceCallControlAndModeration.evaluateUserTurnModeration(
+            userText = effectiveUserText,
+            marriageProposalCount = marriageProposalCount,
+            completedTurnCount = completedCallTurnCount
+        )
+
+        when {
+            parsedAi.endCallReason == com.example.util.CallEndReason.INDECENT_CAMERA -> {
+                scheduleCallHangup(
+                    com.example.util.CallEndReason.INDECENT_CAMERA,
+                    1_200L,
+                    "Appel vidéo interrompu : contenu inapproprié détecté à la caméra.",
+                    "Appel vidéo coupé par sécurité."
+                )
+                return@set
+            }
+            moderation is com.example.util.CallModerationDecision.HangUpNow -> {
+                val toastMsg = when (moderation.reason) {
+                    com.example.util.CallEndReason.SEXUAL_CONTENT -> "Appel interrompu (propos sexuels non autorisés)."
+                    com.example.util.CallEndReason.MARRIAGE_PERSISTENCE -> "Appel terminé (demande répétée)."
+                    com.example.util.CallEndReason.USER_GOODBYE -> "Appel terminé. À bientôt !"
+                    else -> null
+                }
+                scheduleCallHangup(
+                    moderation.reason,
+                    moderation.delayBeforeCloseMs,
+                    toastMsg,
+                    if (!isOverlayVisible) toastMsg else null
+                )
+                return@set
+            }
+            parsedAi.endCallReason != null -> {
+                val reason = parsedAi.endCallReason
+                val toastMsg = when (reason) {
+                    com.example.util.CallEndReason.SEXUAL_CONTENT -> "Appel interrompu (propos sexuels non autorisés)."
+                    com.example.util.CallEndReason.MARRIAGE_PERSISTENCE -> "Appel terminé."
+                    com.example.util.CallEndReason.USER_GOODBYE -> "Appel terminé. À bientôt !"
+                    else -> null
+                }
+                scheduleCallHangup(
+                    reason,
+                    1_900L,
+                    toastMsg,
+                    if (!isOverlayVisible) toastMsg else null
+                )
+                return@set
+            }
+            moderation is com.example.util.CallModerationDecision.WarnMarriageFirstTime || parsedAi.marriageSignalDetected -> {
+                marriageProposalCount++
+            }
+        }
+
+        val navCommand = parsedAi.navigationCommand
+            ?: com.example.util.VoiceCallControlAndModeration.detectDirectVoiceAppCommand(effectiveUserText)
+        if (navCommand != null) {
+            pendingNavigationJob?.cancel()
+            pendingNavigationJob = scope.launch {
+                kotlinx.coroutines.delay(350L)
+                if (!isVoiceCallActive || isSafetyHangupTriggered) return@launch
+                if (navCommand.closeCallAfter) {
+                    viewModel.dispatchVoiceAppCommand(navCommand)
+                    kotlinx.coroutines.delay(1_100L)
+                    hangUpLiveCall()
+                    viewModel.closeSamAiModal(clearChat = true)
+                } else {
+                    if (isVideoCallMode) {
+                        isVideoCallMode = false
+                        latestVideoFrameRef.set(null)
+                        simliManager.stop()
+                        if (isUsingFallbackRest) {
+                            directVideoCallManager.stopCall()
+                            directVideoCallManager.startCall(videoMode = false)
+                            directVideoCallManager.setMuted(isLiveMicMuted)
+                        } else {
+                            realtimeManager.setVideoCallMode(false)
+                        }
+                    }
+                    viewModel.hideSamAiOverlayKeepBackgroundCall(navCommand.labelFr)
+                    viewModel.dispatchVoiceAppCommand(navCommand)
+                }
+            }
+        }
+
+        if (effectiveUserText.isNotBlank() || parsedAi.cleanSpokenText.isNotBlank()) {
+            completedCallTurnCount++
+        }
     }
 
     LaunchedEffect(liveCallStatusNotice, isCallNoticeError, isVoiceCallActive) {
@@ -388,10 +553,62 @@ fun SamAiGeminiAssistantModal(
 
     val toggleLiveMicMute = {
         isLiveMicMuted = !isLiveMicMuted
+        viewModel.updateBackgroundVoiceCallMuted(isLiveMicMuted)
         if (isUsingFallbackRest) {
             directVideoCallManager.setMuted(isLiveMicMuted)
         } else {
             realtimeManager.setMuted(isLiveMicMuted)
+        }
+    }
+
+    val backgroundCallActionSignal by viewModel.backgroundCallActionSignal.collectAsState()
+    LaunchedEffect(backgroundCallActionSignal) {
+        val signal = backgroundCallActionSignal ?: return@LaunchedEffect
+        when (signal.second) {
+            "REOPEN_FULLSCREEN" -> {
+                isVoiceCallMinimized = false
+                viewModel.openSamAiModal(null)
+            }
+            "TOGGLE_MUTE" -> {
+                toggleLiveMicMute()
+            }
+            "HANGUP" -> {
+                hangUpLiveCall()
+                viewModel.closeSamAiModal(clearChat = true)
+            }
+        }
+        viewModel.consumeBackgroundCallAction()
+    }
+
+    LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized, isOverlayVisible) {
+        if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible) {
+            var lastCheckedHash = 0
+            while (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible && !isSafetyHangupTriggered) {
+                kotlinx.coroutines.delay(2_600L)
+                val frame = latestVideoFrameRef.get() ?: continue
+                val frameHash = frame.contentHashCode()
+                if (frameHash == lastCheckedHash) continue
+                lastCheckedHash = frameHash
+                val apiKey = com.example.util.VoiceCallControlAndModeration.resolveEffectiveApiKey(context)
+                if (apiKey.isBlank()) continue
+                val unsafe = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.util.VoiceCallControlAndModeration.inspectVideoFrameForIndecentContent(apiKey, frame)
+                }
+                if (unsafe && isVoiceCallActive && isVideoCallMode) {
+                    if (isUsingFallbackRest) {
+                        directVideoCallManager.interruptAiSpeech()
+                    } else {
+                        realtimeManager.interruptAiSpeech()
+                    }
+                    scheduleCallHangup(
+                        com.example.util.CallEndReason.INDECENT_CAMERA,
+                        250L,
+                        "Appel vidéo interrompu : contenu inapproprié détecté à la caméra.",
+                        "Appel vidéo coupé par sécurité."
+                    )
+                    break
+                }
+            }
         }
     }
 
@@ -535,7 +752,7 @@ fun SamAiGeminiAssistantModal(
         }
     }
 
-    androidx.activity.compose.BackHandler(onBack = {
+    androidx.activity.compose.BackHandler(enabled = isOverlayVisible, onBack = {
         if (isVoiceCallActive && !isVoiceCallMinimized) {
             isVoiceCallMinimized = true
         } else {
@@ -545,7 +762,8 @@ fun SamAiGeminiAssistantModal(
         }
     })
 
-    Box(
+    if (isOverlayVisible) {
+        Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
@@ -1253,6 +1471,7 @@ fun SamAiGeminiAssistantModal(
                     onHangUp = hangUpLiveCall
                 )
             }
+        }
         }
     }
 }

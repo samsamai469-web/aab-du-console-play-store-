@@ -58,7 +58,8 @@ class DirectFrenchVideoCallManager(
     private val ttsManager: TtsManager,
     private val simliManager: SimliVideoAvatarManager,
     private val onTurnCompleted: (userText: String, aiText: String) -> Unit = { _, _ -> },
-    private val onErrorNotice: (String) -> Unit = {}
+    private val onErrorNotice: (String) -> Unit = {},
+    private val onControlSignalDetected: (userText: String, aiRawText: String) -> Unit = { _, _ -> }
 ) {
     companion object {
         private const val TAG = "DirectFrenchVideoCall"
@@ -488,6 +489,8 @@ class DirectFrenchVideoCallManager(
                 }
                 append("- Si l'utilisateur dit 'Dis ...', 'Répète ...' ou 'Prononce ...', écris uniquement et mot pour mot ce qui est demandé.\n")
                 append("- Réponds en 1 à 3 phrases courtes, naturelles, prêtes à être dites à voix haute (sans markdown, sans astérisques, sans puces).\n")
+                append(VoiceCallControlAndModeration.LIVE_CONTROL_AND_MODERATION_INSTRUCTIONS.trim())
+                append("\n")
                 if (wavBytes != null) {
                     append("- FORMAT STRICT OBLIGATOIRE :\n")
                     append("  1) Si l'audio ne contient aucune parole intelligible (bruit, souffle, toux, écho), réponds exactement : [SILENCE]\n")
@@ -589,8 +592,12 @@ class DirectFrenchVideoCallManager(
                 finalReply = searchReply.ifBlank { "Je n'ai pas pu vérifier cette information pour le moment." }
             }
 
+            val rawReplyForControl = finalReply
             val cleanReply = cleanSpokenReply(finalReply)
             if (cleanReply.isBlank()) {
+                if (finalQuestion.isNotBlank() || rawReplyForControl.isNotBlank()) {
+                    mainHandler.post { onControlSignalDetected(finalQuestion, rawReplyForControl) }
+                }
                 _userTranscript.value = ""
                 _aiTranscript.value = ""
                 _callState.value = VoiceCallState.USER_SPEAKING
@@ -599,6 +606,7 @@ class DirectFrenchVideoCallManager(
 
             _userTranscript.value = finalQuestion
             _aiTranscript.value = cleanReply
+            mainHandler.post { onControlSignalDetected(finalQuestion, rawReplyForControl) }
             speakReply(gen, finalQuestion, cleanReply, videoModeActive, ::isStillValid)
         } catch (ce: CancellationException) {
             throw ce
@@ -790,8 +798,9 @@ class DirectFrenchVideoCallManager(
     }
 
     private fun cleanSpokenReply(raw: String): String {
+        val strippedTags = VoiceCallControlAndModeration.parseAiControlTags(raw).cleanSpokenText
         return TtsManager.cleanSpeechText(
-            raw.replace(Regex("(?i)\\[(Q|R|SILENCE|RECHERCHE_WEB)\\]"), " ")
+            strippedTags.replace(Regex("(?i)\\[(Q|R|SILENCE|RECHERCHE_WEB)\\]"), " ")
                 .replace(Regex("(?i)\\b(Gemini|Google AI|OpenAI|ChatGPT)\\b"), "Sam AI")
         )
     }

@@ -3429,6 +3429,75 @@ class SamAiViewModel(
     private val _pendingDeepLinkUri = MutableStateFlow<String?>(null)
     val pendingDeepLinkUri: StateFlow<String?> = _pendingDeepLinkUri.asStateFlow()
 
+    private val _isSamAiModalOpen = MutableStateFlow(false)
+    val isSamAiModalOpen: StateFlow<Boolean> = _isSamAiModalOpen.asStateFlow()
+
+    private val _samAiInitialQuestion = MutableStateFlow<String?>(null)
+    val samAiInitialQuestion: StateFlow<String?> = _samAiInitialQuestion.asStateFlow()
+
+    private val _isBackgroundVoiceCallActive = MutableStateFlow(false)
+    val isBackgroundVoiceCallActive: StateFlow<Boolean> = _isBackgroundVoiceCallActive.asStateFlow()
+
+    private val _backgroundVoiceCallScreenLabel = MutableStateFlow("")
+    val backgroundVoiceCallScreenLabel: StateFlow<String> = _backgroundVoiceCallScreenLabel.asStateFlow()
+
+    private val _backgroundVoiceCallMuted = MutableStateFlow(false)
+    val backgroundVoiceCallMuted: StateFlow<Boolean> = _backgroundVoiceCallMuted.asStateFlow()
+
+    private val _pendingVoiceNavCommand = MutableStateFlow<com.example.util.VoiceNavigationCommand?>(null)
+    val pendingVoiceNavCommand: StateFlow<com.example.util.VoiceNavigationCommand?> = _pendingVoiceNavCommand.asStateFlow()
+
+    private val _backgroundCallActionSignal = MutableStateFlow<Pair<Long, String>?>(null)
+    val backgroundCallActionSignal: StateFlow<Pair<Long, String>?> = _backgroundCallActionSignal.asStateFlow()
+
+    fun openSamAiModal(initialQuestion: String? = null) {
+        _samAiInitialQuestion.value = initialQuestion
+        _isSamAiModalOpen.value = true
+    }
+
+    fun hideSamAiOverlayKeepBackgroundCall(screenLabel: String) {
+        _isSamAiModalOpen.value = false
+        _isBackgroundVoiceCallActive.value = true
+        _backgroundVoiceCallScreenLabel.value = screenLabel
+    }
+
+    fun closeSamAiModal(clearChat: Boolean = true) {
+        _isSamAiModalOpen.value = false
+        _samAiInitialQuestion.value = null
+        _isBackgroundVoiceCallActive.value = false
+        _backgroundVoiceCallScreenLabel.value = ""
+        _backgroundVoiceCallMuted.value = false
+        if (clearChat) {
+            clearSamAiChat(deleteFromFirebase = true)
+        }
+    }
+
+    fun clearBackgroundCallOnly() {
+        _isBackgroundVoiceCallActive.value = false
+        _backgroundVoiceCallScreenLabel.value = ""
+        _backgroundVoiceCallMuted.value = false
+    }
+
+    fun updateBackgroundVoiceCallMuted(muted: Boolean) {
+        _backgroundVoiceCallMuted.value = muted
+    }
+
+    fun dispatchVoiceAppCommand(command: com.example.util.VoiceNavigationCommand) {
+        _pendingVoiceNavCommand.value = command
+    }
+
+    fun consumeVoiceAppCommand() {
+        _pendingVoiceNavCommand.value = null
+    }
+
+    fun requestBackgroundCallAction(action: String) {
+        _backgroundCallActionSignal.value = System.nanoTime() to action
+    }
+
+    fun consumeBackgroundCallAction() {
+        _backgroundCallActionSignal.value = null
+    }
+
     fun triggerDeepLink(uri: String) {
         if (uri.startsWith("sam-ai://")) {
             _pendingDeepLinkUri.value = uri
