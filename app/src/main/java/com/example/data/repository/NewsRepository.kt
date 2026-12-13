@@ -465,7 +465,7 @@ object NewsRepository {
             pickAibNext = !pickAibNext
         }
 
-        return interleaved.take(maxTotal)
+        return interleaved.sortedByDescending { it.timestamp }.take(maxTotal)
     }
 
     /**

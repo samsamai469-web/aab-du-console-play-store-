@@ -355,13 +355,7 @@ class SamAiViewModel(
             }
         }
 
-        // En vue "Tout" sans recherche active, conserver l'ordre équilibré et alterné AIB/RTB
-        // afin que les vidéos RTB ne masquent pas les dépêches AIB en tête de liste.
-        if (category == "Tout" && source == "Toutes" && query.isBlank()) {
-            list
-        } else {
-            list.sortedByDescending { it.timestamp }
-        }
+        list.sortedByDescending { it.timestamp }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), _newsArticles.value)
 
     // --- SAM AI ASSISTANT UNIVERSEL & INTELLIGENT STATEFLOWS ---

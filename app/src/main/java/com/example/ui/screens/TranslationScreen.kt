@@ -98,23 +98,19 @@ fun TranslationScreen(
         }
     }
 
-    var lastAutoSpokenSignature by remember { mutableStateOf("") }
     val activeEffectiveTgt = lastOutput?.targetLang ?: targetLang
     LaunchedEffect(translatedText, activeEffectiveTgt, isTranslationError) {
-        if (translatedText.isBlank() || isTranslationError) {
-            lastAutoSpokenSignature = ""
-        } else if (
-            !translatedText.startsWith("Erreur") &&
-            !translatedText.startsWith("⚠️") &&
-            !translatedText.equals("Traduction indisponible", ignoreCase = true)
+        if (translatedText.isBlank() || isTranslationError) return@LaunchedEffect
+        val clean = translatedText.trim()
+        if (clean.isBlank() ||
+            clean.startsWith("Erreur") ||
+            clean.startsWith("⚠️") ||
+            clean.equals("Traduction indisponible", ignoreCase = true)
         ) {
-            val signature = "$translatedText|$activeEffectiveTgt"
-            if (signature != lastAutoSpokenSignature) {
-                kotlinx.coroutines.delay(100L)
-                lastAutoSpokenSignature = signature
-                ttsManager.speak(translatedText, activeEffectiveTgt)
-            }
+            return@LaunchedEffect
         }
+        kotlinx.coroutines.delay(120L)
+        ttsManager.speak(clean, activeEffectiveTgt)
     }
 
     DisposableEffect(Unit) {
