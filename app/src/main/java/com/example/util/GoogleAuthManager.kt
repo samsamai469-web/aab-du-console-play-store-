@@ -470,17 +470,60 @@ object GoogleAuthManager {
                     GoogleAuthResult.Cancelled
                 } catch (fallbackEx: GetCredentialException) {
                     Log.w(TAG, "Exception CredentialManager (fallback): ${fallbackEx.type} - ${fallbackEx.message}")
-                    val userMsg = UserErrorSanitizer.sanitizeAndRecord(
-                        source = "Connexion Google",
-                        throwable = fallbackEx,
-                        rawMessage = "${primaryEx.type}: ${primaryEx.message} | fallback=${fallbackEx.type}: ${fallbackEx.message}",
-                        fallback = "Connexion Google impossible pour le moment. Vous pouvez aussi vous connecter par e-mail."
-                    )
-                    GoogleAuthResult.Error(userMsg)
+                    Log.i(TAG, "Tentative de repli automatique via Firebase OAuthProvider dans le navigateur...")
+                    val browserResult = try {
+                        com.example.data.remote.FirebaseAuthService.signInWithGoogleOAuthProvider(act)
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
+
+                    if (browserResult.isSuccess) {
+                        val fbProfile = browserResult.getOrNull()!!
+                        GoogleAuthResult.Success(
+                            GoogleAccountInfo(
+                                email = fbProfile.email,
+                                displayName = fbProfile.name,
+                                photoUrl = fbProfile.photoUrl,
+                                idToken = "firebase_oauth_synced",
+                                googleId = fbProfile.userId
+                            )
+                        )
+                    } else {
+                        val browserErr = browserResult.exceptionOrNull()?.message.orEmpty()
+                        if (browserErr.contains("annul", ignoreCase = true) || browserErr.contains("cancel", ignoreCase = true)) {
+                            GoogleAuthResult.Cancelled
+                        } else {
+                            val userMsg = UserErrorSanitizer.sanitizeAndRecord(
+                                source = "Connexion Google",
+                                throwable = fallbackEx,
+                                rawMessage = "${primaryEx.type}: ${primaryEx.message} | browserErr=$browserErr",
+                                fallback = "Connexion Google impossible pour le moment. Vous pouvez aussi vous connecter avec votre mot de passe."
+                            )
+                            GoogleAuthResult.Error(userMsg)
+                        }
+                    }
                 }
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Exception rattrapée lors de launchCredentialManagerSignIn", t)
+            val act = context.findActivity()
+            if (act != null) {
+                val browserResult = try {
+                    com.example.data.remote.FirebaseAuthService.signInWithGoogleOAuthProvider(act)
+                } catch (_: Throwable) { null }
+                if (browserResult != null && browserResult.isSuccess) {
+                    val fbProfile = browserResult.getOrNull()!!
+                    return@withContext GoogleAuthResult.Success(
+                        GoogleAccountInfo(
+                            email = fbProfile.email,
+                            displayName = fbProfile.name,
+                            photoUrl = fbProfile.photoUrl,
+                            idToken = "firebase_oauth_synced",
+                            googleId = fbProfile.userId
+                        )
+                    )
+                }
+            }
             val userMsg = UserErrorSanitizer.sanitizeAndRecord(
                 source = "Connexion Google",
                 throwable = t,

@@ -29,10 +29,13 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,6 +102,9 @@ fun AdminBroadcastTab(
     var statusFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var pendingDelete by remember { mutableStateOf<AdminAnnouncement?>(null) }
     var isSigningInFirebase by remember { mutableStateOf(false) }
+    var showAdminPasswordInput by remember { mutableStateOf(false) }
+    var adminPasswordInputText by remember { mutableStateOf("") }
+    var isAdminPasswordValidating by remember { mutableStateOf(false) }
 
     var firebaseAuthState by remember {
         mutableStateOf(AdminBroadcastRepository.getFirebaseAdminAuthState())
@@ -227,6 +233,7 @@ fun AdminBroadcastTab(
                     }
 
                     if (!isFirebaseAdmin) {
+                        // 1. Bouton principal : Google 1-Tap (avec repli automatique navigateur)
                         Button(
                             onClick = {
                                 if (isSigningInFirebase) return@Button
@@ -271,7 +278,7 @@ fun AdminBroadcastTab(
                                     }
                                 }
                             },
-                            enabled = !isSigningInFirebase,
+                            enabled = !isSigningInFirebase && !isAdminPasswordValidating,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = bannerContentColor,
                                 contentColor = bannerContainerColor
@@ -301,6 +308,144 @@ fun AdminBroadcastTab(
                             }
                         }
 
+                        // 2. Bouton direct navigateur : OAuthProvider Firebase
+                        OutlinedButton(
+                            onClick = {
+                                val act = context.let {
+                                    var cur: android.content.Context? = it
+                                    while (cur is android.content.ContextWrapper) {
+                                        if (cur is android.app.Activity) return@let cur
+                                        cur = cur.baseContext
+                                    }
+                                    null
+                                }
+                                if (act == null) {
+                                    statusFeedback = false to "Activité Android indisponible pour ouvrir le navigateur."
+                                    return@OutlinedButton
+                                }
+                                isSigningInFirebase = true
+                                statusFeedback = null
+                                coroutineScope.launch {
+                                    val (ok, msg) = viewModel.loginWithGoogleOAuthProvider(act)
+                                    firebaseAuthState = AdminBroadcastRepository.getFirebaseAdminAuthState()
+                                    isSigningInFirebase = false
+                                    statusFeedback = if (ok && firebaseAuthState.isReadyForCloudBroadcast) {
+                                        true to "Session Cloud Firebase validée via Navigateur !"
+                                    } else {
+                                        false to msg
+                                    }
+                                }
+                            },
+                            enabled = !isSigningInFirebase && !isAdminPasswordValidating,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = bannerContentColor
+                            ),
+                            border = BorderStroke(1.dp, bannerContentColor.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("btn_connect_firebase_browser"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInBrowser,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Ouvrir Google dans le Navigateur", maxLines = 1, softWrap = false)
+                        }
+
+                        // 3. Option mot de passe Firebase
+                        if (!showAdminPasswordInput) {
+                            TextButton(
+                                onClick = { showAdminPasswordInput = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = bannerContentColor
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Valider par mot de passe Firebase (${SecurityUtils.PRIMARY_ADMIN_EMAIL})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = bannerContentColor,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = adminPasswordInputText,
+                                    onValueChange = { adminPasswordInputText = it },
+                                    label = { Text("Mot de passe Firebase (${SecurityUtils.PRIMARY_ADMIN_EMAIL})") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showAdminPasswordInput = false },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Annuler")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            if (adminPasswordInputText.isBlank()) return@Button
+                                            isAdminPasswordValidating = true
+                                            statusFeedback = null
+                                            viewModel.loginOrRegisterAdminFirebase(
+                                                email = SecurityUtils.PRIMARY_ADMIN_EMAIL,
+                                                password = adminPasswordInputText,
+                                                displayName = "SAM AI Admin",
+                                                context = context
+                                            ) { ok, msg ->
+                                                isAdminPasswordValidating = false
+                                                firebaseAuthState = AdminBroadcastRepository.getFirebaseAdminAuthState()
+                                                if (ok && firebaseAuthState.isReadyForCloudBroadcast) {
+                                                    statusFeedback = true to "Session Cloud Firebase validée !"
+                                                    showAdminPasswordInput = false
+                                                } else {
+                                                    statusFeedback = false to msg
+                                                }
+                                            }
+                                        },
+                                        enabled = adminPasswordInputText.length >= 6 && !isAdminPasswordValidating,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = bannerContentColor,
+                                            contentColor = bannerContainerColor
+                                        )
+                                    ) {
+                                        if (isAdminPasswordValidating) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = bannerContainerColor
+                                            )
+                                        } else {
+                                            Text("Valider")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         OutlinedButton(
                             onClick = onNavigateToProfile,
                             colors = ButtonDefaults.outlinedButtonColors(
@@ -309,7 +454,7 @@ fun AdminBroadcastTab(
                             border = BorderStroke(1.dp, bannerContentColor.copy(alpha = 0.6f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp),
+                                .height(46.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text("Ouvrir la page Profil", maxLines = 1, softWrap = false)

@@ -247,6 +247,10 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                     }
                 }
 
+                var showPasswordInput by remember { mutableStateOf(false) }
+                var passwordInputText by remember { mutableStateOf("") }
+                var isPasswordValidating by remember { mutableStateOf(false) }
+
                 val needsFirebaseCloudReconnect = (isCreatorSession || userProfile.provider == AuthProvider.GOOGLE) && !isFirebaseAdminReady
                 if (needsFirebaseCloudReconnect) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -259,31 +263,49 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                         )
                     ) {
                         Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "Session locale uniquement — Cloud Firebase non connecté",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudSync,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Session locale — Cloud Firebase non lié",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
                             Text(
                                 text = if (isCreatorSession) {
-                                    "Validez votre compte Google avec Firebase pour synchroniser votre session et envoyer les messages Push."
+                                    "Validez votre compte administrateur avec Firebase pour activer la synchronisation Cloud et autoriser l'envoi des messages Push."
                                 } else {
-                                    "Votre profil est enregistré sur cet appareil, mais la session Cloud Google n'est pas encore liée. Appuyez ci-dessous pour finaliser la synchronisation."
+                                    "Votre profil est enregistré sur cet appareil, mais la session Cloud Google n'est pas encore liée. Choisissez une option ci-dessous pour finaliser la synchronisation."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                             if (firebaseLinkFeedback != null) {
-                                Text(
-                                    text = firebaseLinkFeedback ?: "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.12f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = firebaseLinkFeedback ?: "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
                             }
+
+                            // 1. Bouton principal : Connexion Google 1-Tap (avec repli automatique navigateur)
                             Button(
                                 onClick = {
                                     if (isGoogleLoading) return@Button
@@ -328,7 +350,7 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                         }
                                     }
                                 },
-                                enabled = !isGoogleLoading,
+                                enabled = !isGoogleLoading && !isPasswordValidating,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.onErrorContainer,
                                     contentColor = MaterialTheme.colorScheme.errorContainer
@@ -339,12 +361,179 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                     .testTag("btn_reconnect_google_firebase"),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
+                                if (isGoogleLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.errorContainer
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Connexion en cours...")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Login,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Connecter Google (Firebase)",
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            // 2. Bouton direct navigateur : OAuthProvider Firebase
+                            OutlinedButton(
+                                onClick = {
+                                    val act = context.let {
+                                        var cur: android.content.Context? = it
+                                        while (cur is android.content.ContextWrapper) {
+                                            if (cur is android.app.Activity) return@let cur
+                                            cur = cur.baseContext
+                                        }
+                                        null
+                                    }
+                                    if (act == null) {
+                                        firebaseLinkFeedback = "Activité indisponible pour ouvrir le navigateur."
+                                        return@OutlinedButton
+                                    }
+                                    isGoogleLoading = true
+                                    firebaseLinkFeedback = null
+                                    coroutineScope.launch {
+                                        val (ok, msg) = viewModel.loginWithGoogleOAuthProvider(act)
+                                        isGoogleLoading = false
+                                        isFirebaseAdminReady = if (isCreatorSession) {
+                                            com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                                        } else {
+                                            com.example.data.remote.FirebaseAuthService.currentFirebaseUser != null
+                                        }
+                                        if (ok && isFirebaseAdminReady) {
+                                            Toast.makeText(context, "Session Cloud Firebase validée via Navigateur !", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            firebaseLinkFeedback = msg
+                                        }
+                                    }
+                                },
+                                enabled = !isGoogleLoading && !isPasswordValidating,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                                    .testTag("btn_reconnect_google_browser"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.OpenInBrowser,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = if (isGoogleLoading) "Connexion..." else "Connecter Google (Firebase)",
-                                    fontWeight = FontWeight.Bold,
+                                    text = "Ouvrir Google dans le Navigateur",
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false
                                 )
+                            }
+
+                            // 3. Option mot de passe Firebase
+                            if (!showPasswordInput) {
+                                TextButton(
+                                    onClick = { showPasswordInput = true },
+                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Valider par Mot de passe Firebase",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = passwordInputText,
+                                        onValueChange = { passwordInputText = it },
+                                        label = { Text("Mot de passe Firebase (${userProfile.email})") },
+                                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { showPasswordInput = false },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Annuler")
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (passwordInputText.isBlank()) return@Button
+                                                isPasswordValidating = true
+                                                firebaseLinkFeedback = null
+                                                viewModel.loginOrRegisterAdminFirebase(
+                                                    email = userProfile.email,
+                                                    password = passwordInputText,
+                                                    displayName = userProfile.name,
+                                                    context = context
+                                                ) { ok, msg ->
+                                                    isPasswordValidating = false
+                                                    isFirebaseAdminReady = if (isCreatorSession) {
+                                                        com.example.data.remote.AdminBroadcastRepository.isFirebaseAdminSignedIn()
+                                                    } else {
+                                                        com.example.data.remote.FirebaseAuthService.currentFirebaseUser != null
+                                                    }
+                                                    if (ok && isFirebaseAdminReady) {
+                                                        Toast.makeText(context, "Session Cloud Firebase validée !", Toast.LENGTH_SHORT).show()
+                                                        showPasswordInput = false
+                                                    } else {
+                                                        firebaseLinkFeedback = msg
+                                                    }
+                                                }
+                                            },
+                                            enabled = passwordInputText.length >= 6 && !isPasswordValidating,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.onErrorContainer,
+                                                contentColor = MaterialTheme.colorScheme.errorContainer
+                                            )
+                                        ) {
+                                            if (isPasswordValidating) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.errorContainer
+                                                )
+                                            } else {
+                                                Text("Valider")
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

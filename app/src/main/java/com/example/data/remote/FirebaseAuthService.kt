@@ -11,6 +11,7 @@ import com.google.firebase.FirebaseException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.PhoneAuthCredential
 import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
@@ -217,6 +218,109 @@ object FirebaseAuthService {
             Log.e(TAG, "Erreur signInWithGoogleIdToken: ${e.message}", e)
             Result.failure(Exception(e.localizedMessage ?: "Erreur de connexion avec Google."))
         }
+    }
+
+    /**
+     * Authentification Google directe via le fournisseur officiel Firebase OAuth (navigateur / Custom Tab).
+     * Solution de repli universelle garantie lorsque CredentialManager ou Google Play Services
+     * ne trouve aucun compte sur l'appareil ou l'émulateur.
+     */
+    suspend fun signInWithGoogleOAuthProvider(
+        activity: Activity,
+        fallbackEmail: String? = null,
+        fallbackName: String? = null,
+        fallbackPhotoUrl: String? = null
+    ): Result<UserProfile> = withContext(Dispatchers.Main) {
+        try {
+            val firebaseAuth = auth ?: run {
+                appContext?.let { ensureInitialized(it) }
+                auth
+            } ?: return@withContext Result.failure(Exception("Service de connexion momentanément indisponible."))
+
+            val provider = OAuthProvider.newBuilder("google.com").build()
+            val authResult = withTimeout(60_000L) {
+                firebaseAuth.startActivityForSignInWithProvider(activity, provider).await()
+            }
+            val user = authResult.user
+                ?: return@withContext Result.failure(Exception("Impossible de récupérer les informations du compte Google."))
+
+            val uid = user.uid
+            val email = (user.email ?: fallbackEmail)?.trim()?.lowercase().orEmpty()
+            val emailError = validateGoogleAccountEmail(email)
+            if (email.isBlank() || emailError != null) {
+                return@withContext Result.failure(Exception(emailError ?: "Aucune adresse email Google valide n'a été sélectionnée."))
+            }
+            val displayName = user.displayName?.takeIf { it.isNotBlank() }
+                ?: fallbackName?.takeIf { it.isNotBlank() }
+                ?: email.substringBefore("@")
+            val photoUrl = user.photoUrl?.toString() ?: fallbackPhotoUrl
+
+            CoroutineScope(Dispatchers.IO).launch {
+                syncUserToFirestore(
+                    uid = uid,
+                    name = displayName,
+                    email = email,
+                    photoUrl = photoUrl
+                )
+            }
+
+            val profile = UserProfile(
+                isLoggedIn = true,
+                userId = uid,
+                email = email,
+                name = displayName,
+                photoUrl = photoUrl,
+                provider = AuthProvider.GOOGLE,
+                role = if (email.equals(ADMIN_EMAIL, ignoreCase = true)) "admin" else "user",
+                isCloudSynced = true
+            )
+
+            Result.success(profile)
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(Exception("Délai de connexion dépassé. Vérifiez votre connexion Internet."))
+        } catch (e: com.google.firebase.FirebaseNetworkException) {
+            Result.failure(Exception("Aucune connexion Internet disponible. Veuillez vérifier votre réseau."))
+        } catch (e: com.google.firebase.auth.FirebaseAuthInvalidUserException) {
+            Result.failure(Exception("Ce compte Google a été désactivé ou n'existe pas."))
+        } catch (e: Exception) {
+            val msg = e.localizedMessage ?: "Erreur de connexion avec Google."
+            Log.e(TAG, "Erreur signInWithGoogleOAuthProvider: $msg", e)
+            if (msg.contains("canceled", ignoreCase = true) || msg.contains("annul", ignoreCase = true)) {
+                Result.failure(Exception("Connexion Google annulée."))
+            } else {
+                Result.failure(Exception(msg))
+            }
+        }
+    }
+
+    /**
+     * Tente la connexion par mot de passe Firebase, et si le compte n'existe pas encore
+     * dans Firebase Auth pour cette adresse, le crée automatiquement.
+     */
+    suspend fun loginOrRegisterWithEmail(
+        email: String,
+        password: String,
+        displayName: String = "",
+        context: Context? = null
+    ): Result<UserProfile> {
+        val loginRes = loginWithEmail(email, password, context)
+        if (loginRes.isSuccess) {
+            return loginRes
+        }
+
+        val err = loginRes.exceptionOrNull()
+        val errMsg = err?.message.orEmpty()
+        val isNotFound = err is com.google.firebase.auth.FirebaseAuthInvalidUserException ||
+            errMsg.contains("aucun utilisateur", ignoreCase = true) ||
+            errMsg.contains("n'existe pas", ignoreCase = true) ||
+            errMsg.contains("no user", ignoreCase = true)
+
+        if (isNotFound) {
+            Log.i(TAG, "Compte inexistant lors du login, tentative de création automatique pour $email")
+            return registerWithEmail(email, password, displayName, context)
+        }
+
+        return loginRes
     }
 
     /**

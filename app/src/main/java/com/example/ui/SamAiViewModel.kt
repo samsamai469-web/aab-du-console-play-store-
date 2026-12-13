@@ -820,6 +820,43 @@ class SamAiViewModel(
         }
 
         if (!idToken.isNullOrBlank()) {
+            if (idToken == "firebase_oauth_synced") {
+                val currentFbUser = com.example.data.remote.FirebaseAuthService.currentFirebaseUser
+                val fbEmail = currentFbUser?.email?.trim()?.lowercase() ?: cleanEmail
+                val fbUid = currentFbUser?.uid ?: googleSubjectId ?: "google_cloud_$fbEmail"
+                val isSuperAdmin = SecurityUtils.isSuperAdminEmail(fbEmail)
+                val assignedRole = if (isSuperAdmin) "admin" else "user"
+
+                val newProfile = UserProfile(
+                    isLoggedIn = true,
+                    userId = fbUid,
+                    googleSubjectId = fbUid,
+                    name = (currentFbUser?.displayName ?: name ?: fbEmail.substringBefore("@")).ifBlank { "Utilisateur" },
+                    email = fbEmail,
+                    role = assignedRole,
+                    provider = AuthProvider.GOOGLE,
+                    photoUrl = currentFbUser?.photoUrl?.toString() ?: photoUrl,
+                    isCloudSynced = true,
+                    createdAt = System.currentTimeMillis(),
+                    lastLoginAt = System.currentTimeMillis()
+                )
+
+                _userProfile.value = newProfile
+                _isLoggedIn.value = true
+                _isFirebaseCloudConnected.value = true
+                authSessionManager?.saveUserProfile(newProfile)
+
+                if (isSuperAdmin) {
+                    val token = SecurityUtils.generateAdminToken(fbEmail)
+                    _adminAuthToken.value = token
+                    authSessionManager?.saveAdminToken(token)
+                }
+
+                startNewConversation()
+                auditLog("AUTH_GOOGLE_FIREBASE", "INFO", "Session Firebase Cloud OAuth validée pour $fbEmail")
+                return Pair(true, "Connexion Cloud Firebase réussie !")
+            }
+
             val result = com.example.data.remote.FirebaseAuthService.signInWithGoogleIdToken(
                 idToken = idToken,
                 fallbackEmail = cleanEmail,
@@ -1011,6 +1048,106 @@ class SamAiViewModel(
                     fallback = "Connexion impossible pour le moment. Veuillez réessayer."
                 )
                 auditLog("AUTH_EMAIL_CRASH", "ERROR", "Exception loginWithEmail: ${e.message}")
+                onResult(false, errorMsg)
+            }
+        }
+    }
+
+    /**
+     * Lance la connexion Google officielle via le navigateur / Custom Tab (OAuthProvider).
+     * Garantit la connexion à Firebase même sans compte Google préexistant dans Android CredentialManager.
+     */
+    suspend fun loginWithGoogleOAuthProvider(activity: android.app.Activity): Pair<Boolean, String> {
+        val current = _userProfile.value
+        val fallbackEmail = current.email.takeIf { it.isNotBlank() } ?: SecurityUtils.PRIMARY_ADMIN_EMAIL
+        val fallbackName = current.name.takeIf { it.isNotBlank() }
+        val fallbackPhoto = current.photoUrl
+
+        val result = com.example.data.remote.FirebaseAuthService.signInWithGoogleOAuthProvider(
+            activity = activity,
+            fallbackEmail = fallbackEmail,
+            fallbackName = fallbackName,
+            fallbackPhotoUrl = fallbackPhoto
+        )
+
+        return if (result.isSuccess) {
+            val fbProfile = result.getOrNull()!!
+            loginWithGoogle(
+                email = fbProfile.email,
+                name = fbProfile.name,
+                photoUrl = fbProfile.photoUrl,
+                googleSubjectId = fbProfile.userId,
+                idToken = "firebase_oauth_synced"
+            )
+        } else {
+            val rawErr = result.exceptionOrNull()
+            val errorMsg = rawErr?.message ?: "Connexion Google impossible"
+            Pair(false, errorMsg)
+        }
+    }
+
+    /**
+     * Valide et lie directement le compte Firebase pour l'administrateur ou l'utilisateur par mot de passe.
+     * Tente la connexion, et si le compte n'est pas encore enregistré dans Firebase Auth, le crée automatiquement.
+     */
+    fun loginOrRegisterAdminFirebase(
+        email: String,
+        password: String,
+        displayName: String = "",
+        context: android.content.Context? = null,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val cleanEmail = email.trim().lowercase()
+        val cleanPassword = password.trim()
+        if (cleanPassword.length < 6) {
+            onResult(false, "Le mot de passe doit contenir au moins 6 caractères.")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val result = com.example.data.remote.FirebaseAuthService.loginOrRegisterWithEmail(
+                    email = cleanEmail,
+                    password = cleanPassword,
+                    displayName = displayName.ifBlank { _userProfile.value.name },
+                    context = context
+                )
+                if (result.isSuccess) {
+                    val profile = result.getOrNull()!!
+                    val isSuperAdmin = SecurityUtils.isSuperAdminEmail(cleanEmail)
+                    val finalProfile = if (isSuperAdmin) profile.copy(role = "admin", isCloudSynced = true) else profile.copy(isCloudSynced = true)
+
+                    _userProfile.value = finalProfile
+                    _isLoggedIn.value = true
+                    _isFirebaseCloudConnected.value = true
+                    authSessionManager?.saveUserProfile(finalProfile)
+
+                    if (isSuperAdmin) {
+                        val token = SecurityUtils.generateAdminToken(cleanEmail)
+                        _adminAuthToken.value = token
+                        authSessionManager?.saveAdminToken(token)
+                    }
+
+                    startNewConversation()
+                    auditLog("AUTH_FIREBASE_PASSWORD_SUCCESS", "INFO", "Validation Firebase réussie pour $cleanEmail")
+                    onResult(true, "Session Cloud Firebase validée avec succès !")
+                } else {
+                    val rawEx = result.exceptionOrNull()
+                    val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                        source = "Validation Firebase Mot de passe",
+                        throwable = rawEx,
+                        rawMessage = rawEx?.message,
+                        fallback = "Mot de passe incorrect ou compte inaccessible."
+                    )
+                    auditLog("AUTH_FIREBASE_PASSWORD_FAIL", "WARNING", "Échec validation Firebase pour $cleanEmail: ${rawEx?.message}")
+                    onResult(false, errorMsg)
+                }
+            } catch (t: Throwable) {
+                val errorMsg = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                    source = "Validation Firebase",
+                    throwable = t,
+                    fallback = "Connexion impossible pour le moment. Veuillez réessayer."
+                )
                 onResult(false, errorMsg)
             }
         }
