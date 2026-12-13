@@ -488,10 +488,11 @@ class DirectFrenchVideoCallManager(
                 } else {
                     append("Tu es Sam AI, un jeune homme chaleureux, vif et naturel (créé par Abdoul Mohamine Sawadogo, un jeune Burkinabè). Utilise toujours les accords masculins. Nous sommes le $dateStr (décembre 2026).\n")
                 }
-                append("LANGUE OBLIGATOIRE ET EXCLUSIVE : FRANÇAIS UNIQUEMENT.\n")
-                append("- Comprends parfaitement l'audio en français (y compris accents africains et burkinabè) sans basculer vers l'anglais, l'arabe ou l'espagnol.\n")
+                append("LANGUE OBLIGATOIRE ET EXCLUSIVE : FRANÇAIS UNIQUEMENT (fr-FR).\n")
+                append("- INTERDICTION ABSOLUE de détecter, transcrire ou écrire dans une autre langue (aucun anglais, arabe, espagnol, chinois ou autre).\n")
+                append("- Comprends parfaitement l'audio en français (y compris accents africains et burkinabè). Si l'audio n'est pas en français intelligible (bruit ou langue étrangère), réponds exactement : [SILENCE]\n")
                 if (effectiveFrame != null) {
-                    append("- Une image de la caméra en direct est jointe : observe-la attentivement. Lis le texte montré en priorité française avec tous les accents (é, è, ê, à, ç, ô, î, œ) sans confondre les mots français avec l'anglais. Si l'utilisateur salue ou montre quelque chose, réagis naturellement.\n")
+                    append("- Une image de la caméra en direct est jointe : observe-la attentivement. Lis le texte montré exclusivement en français avec tous les accents (é, è, ê, à, ç, ô, î, œ) sans confondre les mots français avec l'anglais. Si l'utilisateur salue ou montre quelque chose, réagis naturellement.\n")
                 }
                 append("- Si l'utilisateur dit 'Dis ...', 'Répète ...' ou 'Prononce ...', écris uniquement et mot pour mot ce qui est demandé.\n")
                 append("- Réponds en 1 à 3 phrases courtes, naturelles, prêtes à être dites à voix haute (sans markdown, sans astérisques, sans puces).\n")
@@ -499,12 +500,12 @@ class DirectFrenchVideoCallManager(
                 append("\n")
                 if (wavBytes != null) {
                     append("- FORMAT STRICT OBLIGATOIRE :\n")
-                    append("  1) Si l'audio ne contient aucune parole intelligible (bruit, souffle, toux, écho), réponds exactement : [SILENCE]\n")
+                    append("  1) Si l'audio ne contient aucune parole française intelligible (bruit, souffle, toux, écho), réponds exactement : [SILENCE]\n")
                     append("  2) Sinon réponds exactement sur 2 lignes :\n")
-                    append("     [Q] <transcription exacte en français de ce que l'utilisateur a dit>\n")
-                    append("     [R] <ta réponse vocale directe en français>\n")
+                    append("     [Q] <transcription exacte en français uniquement de ce que l'utilisateur a dit>\n")
+                    append("     [R] <ta réponse vocale directe en français uniquement>\n")
                     append("  3) Si la question exige une info d'actualité en direct (météo, sport, politique, événements récents), écris :\n")
-                    append("     [Q] <transcription exacte en français>\n")
+                    append("     [Q] <transcription exacte en français uniquement>\n")
                     append("     [R] [RECHERCHE_WEB] <requête courte en français>\n")
                 }
             }
@@ -536,7 +537,8 @@ class DirectFrenchVideoCallManager(
                 if (!isStillValid()) return@streamBestModelResponse
                 if (isMultimodalAudio) {
                     val (qDraft, rDraft) = parseStructuredTurn(streamed)
-                    if (qDraft.isNotBlank()) _userTranscript.value = qDraft
+                    val qFrench = FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(qDraft)
+                    if (qFrench.isNotBlank()) _userTranscript.value = qFrench
                     if (rDraft.isNotBlank() && !rDraft.startsWith("[RECHERCHE_WEB]", ignoreCase = true) && !rDraft.contains("[SILENCE]", ignoreCase = true)) {
                         _aiTranscript.value = cleanSpokenReply(rDraft)
                     }
@@ -557,8 +559,14 @@ class DirectFrenchVideoCallManager(
             var finalReply: String
             if (isMultimodalAudio) {
                 val (parsedQ, parsedR) = parseStructuredTurn(rawResponse)
-                finalQuestion = parsedQ.trim()
+                finalQuestion = FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(parsedQ)
                 finalReply = parsedR.trim()
+                if (parsedQ.isNotBlank() && finalQuestion.isBlank() && finalReply.isBlank()) {
+                    _userTranscript.value = ""
+                    _aiTranscript.value = ""
+                    _callState.value = VoiceCallState.USER_SPEAKING
+                    return
+                }
             } else {
                 finalQuestion = typedQuestion.orEmpty().trim()
                 finalReply = rawResponse.trim()
@@ -805,9 +813,11 @@ class DirectFrenchVideoCallManager(
 
     private fun cleanSpokenReply(raw: String): String {
         val strippedTags = VoiceCallControlAndModeration.parseAiControlTags(raw).cleanSpokenText
-        return TtsManager.cleanSpeechText(
-            strippedTags.replace(Regex("(?i)\\[(Q|R|SILENCE|RECHERCHE_WEB)\\]"), " ")
-                .replace(Regex("(?i)\\b(Gemini|Google AI|OpenAI|ChatGPT)\\b"), "Sam AI")
+        return FrenchSpeechAndSubtitleHelper.cleanSubtitleText(
+            TtsManager.cleanSpeechText(
+                strippedTags.replace(Regex("(?i)\\[(Q|R|SILENCE|RECHERCHE_WEB)\\]"), " ")
+                    .replace(Regex("(?i)\\b(Gemini|Google AI|OpenAI|ChatGPT)\\b"), "Sam AI")
+            )
         )
     }
 

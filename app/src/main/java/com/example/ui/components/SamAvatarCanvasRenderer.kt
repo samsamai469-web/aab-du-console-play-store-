@@ -51,6 +51,16 @@ internal class SamAvatarCanvasResources {
         0f to Color(0xFF5B361F), 0.5f to Color(0xFF7C4D2D), 1f to Color(0xFF54311B),
         startX = 74f, endX = 326f
     )
+    val skinHandColor = Color(0xFF7C4D2D)
+    val skinHandShadowColor = Color(0xFF4D2B17)
+    val skinHandHighlightColor = Color(0xFF9A643F)
+    val handPalmBrush = Brush.radialGradient(
+        0f to Color(0xFF96613D),
+        0.55f to Color(0xFF7A4B2C),
+        1f to Color(0xFF522F1A),
+        center = Offset(0f, -12f),
+        radius = 22f
+    )
     val shirtShadeBrush = Brush.horizontalGradient(
         0f to Color(0x75000000), 0.28f to Color.Transparent, 0.72f to Color.Transparent, 1f to Color(0x75000000),
         startX = 40f, endX = 360f
@@ -252,34 +262,63 @@ internal fun DrawScope.drawSamAvatarFrame(
                         }
                     }
 
-                    // 2. Buste, cou et chemise (y = 236..500)
+                    // 2. Buste, cou, hauts des bras et chemise (y = 236..500)
                     translate(left = pose.bodyX, top = pose.bodyY) {
-                        drawPath(path = res.neckPath, brush = res.neckBrush)
-                        drawLine(Color(0x3D1E0E06), Offset(167f, 248f), Offset(195f, 304f), strokeWidth = 3.5f, cap = StrokeCap.Round)
-                        drawLine(Color(0x3D1E0E06), Offset(233f, 248f), Offset(205f, 304f), strokeWidth = 3.5f, cap = StrokeCap.Round)
-                        drawLine(Color(0x3DD9A06A), Offset(178f, 303f), Offset(138f, 316f), strokeWidth = 2.2f, cap = StrokeCap.Round)
-                        drawLine(Color(0x3DD9A06A), Offset(222f, 303f), Offset(262f, 316f), strokeWidth = 2.2f, cap = StrokeCap.Round)
+                        rotate(degrees = pose.bodyTiltDeg, pivot = Offset(200f, 440f)) {
+                            drawPath(path = res.neckPath, brush = res.neckBrush)
+                            drawLine(Color(0x3D1E0E06), Offset(167f, 248f), Offset(195f, 304f), strokeWidth = 3.5f, cap = StrokeCap.Round)
+                            drawLine(Color(0x3D1E0E06), Offset(233f, 248f), Offset(205f, 304f), strokeWidth = 3.5f, cap = StrokeCap.Round)
+                            drawLine(Color(0x3DD9A06A), Offset(178f, 303f), Offset(138f, 316f), strokeWidth = 2.2f, cap = StrokeCap.Round)
+                            drawLine(Color(0x3DD9A06A), Offset(222f, 303f), Offset(262f, 316f), strokeWidth = 2.2f, cap = StrokeCap.Round)
 
-                        drawRoundRect(res.armBrush, Offset(74f, 396f), Size(26f, 104f), CornerRadius(13f, 13f))
-                        drawRoundRect(res.armBrush, Offset(300f, 396f), Size(26f, 104f), CornerRadius(13f, 13f))
+                            // Hauts des bras sortant naturellement des manches
+                            drawUpperArm(
+                                res = res,
+                                shoulder = Offset(pose.leftShoulderX - pose.bodyX, pose.leftShoulderY - pose.bodyY),
+                                elbow = Offset(pose.leftElbowX - pose.bodyX, pose.leftElbowY - pose.bodyY)
+                            )
+                            drawUpperArm(
+                                res = res,
+                                shoulder = Offset(pose.rightShoulderX - pose.bodyX, pose.rightShoulderY - pose.bodyY),
+                                elbow = Offset(pose.rightElbowX - pose.bodyX, pose.rightElbowY - pose.bodyY)
+                            )
 
-                        clipPath(res.shirtClipPath) {
-                            drawRect(Color(0xFF14110F), Offset(40f, 294f), Size(320f, 206f))
-                            for ((sx, sw) in SHIRT_STRIPES) {
-                                drawRect(Color(0xFFF4F1EC), Offset(sx, 294f), Size(sw, 206f))
+                            clipPath(res.shirtClipPath) {
+                                drawRect(Color(0xFF14110F), Offset(40f, 294f), Size(320f, 206f))
+                                for ((sx, sw) in SHIRT_STRIPES) {
+                                    drawRect(Color(0xFFF4F1EC), Offset(sx, 294f), Size(sw, 206f))
+                                }
+                                for ((sx, sw) in LOWER_STRIPES) {
+                                    drawRect(Color(0xFFF4F1EC), Offset(sx, 420f), Size(sw, 80f))
+                                }
+                                drawRect(res.shirtShadeBrush, Offset(40f, 294f), Size(320f, 206f))
+                                drawSoftEllipse(200f, 306f, 52f, 12f, Color(0xFF190B04), 0.46f)
                             }
-                            for ((sx, sw) in LOWER_STRIPES) {
-                                drawRect(Color(0xFFF4F1EC), Offset(sx, 420f), Size(sw, 80f))
-                            }
-                            drawRect(res.shirtShadeBrush, Offset(40f, 294f), Size(320f, 206f))
-                            drawSoftEllipse(200f, 306f, 52f, 12f, Color(0xFF190B04), 0.46f)
+                            drawPath(res.neckVPath, color = Color(0xFF4E2E18))
+                            drawPath(res.collarPath, color = Color(0xFF14110F), style = Stroke(9f, cap = StrokeCap.Round))
+                            drawPath(res.collarPath, color = Color(0xFFF4F1EC), style = Stroke(2.1f))
+                            drawPath(res.collarStitchPath, color = Color(0xFFF4F1EC), style = Stroke(1.5f))
+                            drawPath(res.shirtEmbroideryPath, color = Color(0xFFF4F1EC), style = Stroke(1.9f, join = StrokeJoin.Miter))
                         }
-                        drawPath(res.neckVPath, color = Color(0xFF4E2E18))
-                        drawPath(res.collarPath, color = Color(0xFF14110F), style = Stroke(9f, cap = StrokeCap.Round))
-                        drawPath(res.collarPath, color = Color(0xFFF4F1EC), style = Stroke(2.1f))
-                        drawPath(res.collarStitchPath, color = Color(0xFFF4F1EC), style = Stroke(1.5f))
-                        drawPath(res.shirtEmbroideryPath, color = Color(0xFFF4F1EC), style = Stroke(1.9f, join = StrokeJoin.Miter))
                     }
+
+                    // 2b. Avant-bras et mains articulés (devant le buste, toujours derrière le visage)
+                    drawForearmAndHand(
+                        res = res,
+                        elbow = Offset(pose.leftElbowX, pose.leftElbowY),
+                        wrist = Offset(pose.leftHandX, pose.leftHandY),
+                        handRotDeg = pose.leftHandRotDeg,
+                        handOpen = pose.leftHandOpen,
+                        mirrorX = false
+                    )
+                    drawForearmAndHand(
+                        res = res,
+                        elbow = Offset(pose.rightElbowX, pose.rightElbowY),
+                        wrist = Offset(pose.rightHandX, pose.rightHandY),
+                        handRotDeg = pose.rightHandRotDeg,
+                        handOpen = pose.rightHandOpen,
+                        mirrorX = true
+                    )
 
                     // 3. Tête complète
                     translate(left = pose.headLeanX, top = pose.headNodY) {
@@ -506,4 +545,163 @@ private fun DrawScope.drawMouthArticulation(res: SamAvatarCanvasResources, pose:
         color = Color(0xFF2F110C).copy(alpha = if (effOpen < 0.14f) 0.68f else 0.15f),
         style = Stroke(1.35f, cap = StrokeCap.Round)
     )
+}
+
+private fun DrawScope.drawUpperArm(
+    res: SamAvatarCanvasResources,
+    shoulder: Offset,
+    elbow: Offset
+) {
+    drawLine(
+        color = res.skinHandShadowColor,
+        start = shoulder,
+        end = elbow,
+        strokeWidth = 25f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = res.skinHandColor,
+        start = shoulder,
+        end = elbow,
+        strokeWidth = 21f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = res.skinHandHighlightColor.copy(alpha = 0.45f),
+        start = Offset(shoulder.x + 1.5f, shoulder.y),
+        end = Offset(elbow.x + 1.5f, elbow.y),
+        strokeWidth = 7f,
+        cap = StrokeCap.Round
+    )
+}
+
+private fun DrawScope.drawForearmAndHand(
+    res: SamAvatarCanvasResources,
+    elbow: Offset,
+    wrist: Offset,
+    handRotDeg: Float,
+    handOpen: Float,
+    mirrorX: Boolean
+) {
+    val openNorm = handOpen.coerceIn(0f, 1f)
+    // Ombre douce sur la chemise sous l'avant-bras
+    drawLine(
+        color = Color(0x36000000),
+        start = Offset(elbow.x + 2f, elbow.y + 4f),
+        end = Offset(wrist.x + 2f, wrist.y + 4f),
+        strokeWidth = 21f,
+        cap = StrokeCap.Round
+    )
+    // Avant-bras modelé du coude vers le poignet
+    drawLine(
+        color = res.skinHandShadowColor,
+        start = elbow,
+        end = wrist,
+        strokeWidth = 20.5f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = res.skinHandColor,
+        start = elbow,
+        end = wrist,
+        strokeWidth = 16.5f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = res.skinHandHighlightColor.copy(alpha = 0.42f),
+        start = Offset(elbow.x, elbow.y - 1.5f),
+        end = Offset(wrist.x, wrist.y - 1.5f),
+        strokeWidth = 5.5f,
+        cap = StrokeCap.Round
+    )
+
+    // Main articulée (paume + pouce + 4 doigts)
+    translate(left = wrist.x, top = wrist.y) {
+        rotate(degrees = handRotDeg, pivot = Offset.Zero) {
+            scale(scaleX = if (mirrorX) -1f else 1f, scaleY = 1f, pivot = Offset.Zero) {
+                // Ombre douce sous la main
+                drawOval(
+                    color = Color(0x30000000),
+                    topLeft = Offset(-10f, -22f),
+                    size = Size(24f, 27f)
+                )
+
+                // Pouce opposable côté intérieur (+X)
+                val thumbAngle = 24f + openNorm * 16f
+                val thumbLen = 13.5f + openNorm * 2.5f
+                rotate(degrees = thumbAngle, pivot = Offset(7.5f, -7.5f)) {
+                    drawLine(
+                        color = res.skinHandShadowColor,
+                        start = Offset(7.5f, -7.5f),
+                        end = Offset(7.5f, -7.5f - thumbLen),
+                        strokeWidth = 6.0f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = res.skinHandColor,
+                        start = Offset(7.5f, -7.5f),
+                        end = Offset(7.5f, -7.5f - thumbLen),
+                        strokeWidth = 4.6f,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // 4 doigts articulés (index, majeur, annulaire, auriculaire)
+                val fingerBaseX = floatArrayOf(6.8f, 2.2f, -2.5f, -7.0f)
+                val fingerMaxLen = floatArrayOf(18.5f, 21.0f, 19.0f, 15.0f)
+                val fingerSpread = floatArrayOf(5.5f, 1.2f, -3.0f, -7.5f)
+                val lengthScale = 0.56f + openNorm * 0.44f
+                for (f in 0 until 4) {
+                    val fx = fingerBaseX[f]
+                    val fLen = fingerMaxLen[f] * lengthScale
+                    val fAngle = fingerSpread[f] * (0.35f + openNorm * 0.65f)
+                    rotate(degrees = fAngle, pivot = Offset(fx, -19.5f)) {
+                        drawLine(
+                            color = res.skinHandShadowColor,
+                            start = Offset(fx, -19.5f),
+                            end = Offset(fx, -19.5f - fLen),
+                            strokeWidth = 5.4f,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = res.skinHandColor,
+                            start = Offset(fx, -19.5f),
+                            end = Offset(fx, -19.5f - fLen),
+                            strokeWidth = 4.0f,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = res.skinHandHighlightColor.copy(alpha = 0.35f),
+                            start = Offset(fx, -21f),
+                            end = Offset(fx, -19.5f - fLen * 0.72f),
+                            strokeWidth = 1.6f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+
+                // Paume modelée par-dessus les racines des doigts
+                drawOval(
+                    color = res.skinHandShadowColor,
+                    topLeft = Offset(-11.2f, -23.5f),
+                    size = Size(22.4f, 25.5f)
+                )
+                drawOval(
+                    brush = res.handPalmBrush,
+                    topLeft = Offset(-10.0f, -22.5f),
+                    size = Size(20.0f, 23.5f)
+                )
+                // Plis naturels discrets de la paume quand les doigts fléchissent
+                drawArc(
+                    color = res.skinHandShadowColor.copy(alpha = 0.42f - openNorm * 0.14f),
+                    startAngle = 200f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(-6.5f, -16f),
+                    size = Size(13f, 8f),
+                    style = Stroke(1.3f, cap = StrokeCap.Round)
+                )
+            }
+        }
+    }
 }

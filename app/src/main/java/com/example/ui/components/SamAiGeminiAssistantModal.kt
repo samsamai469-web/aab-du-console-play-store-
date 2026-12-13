@@ -328,7 +328,7 @@ fun SamAiGeminiAssistantModal(
 
     LaunchedEffect(directVideoUserTranscript, isUsingFallbackRest, isVoiceCallActive) {
         if (isVoiceCallActive && isUsingFallbackRest) {
-            val clean = directVideoUserTranscript.trim()
+            val clean = com.example.util.FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(directVideoUserTranscript)
             liveUserDraft = clean
             if (clean.isNotBlank()) {
                 lastCapturedUserTurnDraft = clean
@@ -338,7 +338,7 @@ fun SamAiGeminiAssistantModal(
 
     LaunchedEffect(directVideoAiTranscript, isUsingFallbackRest, isVoiceCallActive) {
         if (isVoiceCallActive && isUsingFallbackRest) {
-            liveAiDraft = directVideoAiTranscript.trim()
+            liveAiDraft = com.example.util.FrenchSpeechAndSubtitleHelper.cleanSubtitleText(directVideoAiTranscript)
         }
     }
 
@@ -350,7 +350,7 @@ fun SamAiGeminiAssistantModal(
 
     LaunchedEffect(realtimeUserTranscript, isUsingFallbackRest, isVoiceCallActive) {
         if (isVoiceCallActive && !isUsingFallbackRest) {
-            val cleanTranscript = realtimeUserTranscript.trim()
+            val cleanTranscript = com.example.util.FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(realtimeUserTranscript)
             val lower = cleanTranscript.lowercase(Locale.ROOT)
             if (cleanTranscript.isBlank() ||
                 lower.contains("burkina faso, ouagadougou, bobo-dioulasso") ||
@@ -366,7 +366,7 @@ fun SamAiGeminiAssistantModal(
 
     LaunchedEffect(realtimeAiTranscript, isUsingFallbackRest, isVoiceCallActive) {
         if (isVoiceCallActive && !isUsingFallbackRest) {
-            liveAiDraft = realtimeAiTranscript.trim()
+            liveAiDraft = com.example.util.FrenchSpeechAndSubtitleHelper.cleanSubtitleText(realtimeAiTranscript)
         }
     }
 
@@ -1564,6 +1564,12 @@ fun SamAiGeminiAssistantModal(
 
         // Mode Appel Vocal Saturne OU Appel Vidéo Split-Screen en direct
         if (isVoiceCallActive && !isVoiceCallMinimized) {
+            val overlayAiTranscript = if (isUsingFallbackRest) {
+                liveAiDraft
+            } else {
+                com.example.util.FrenchSpeechAndSubtitleHelper.cleanSubtitleText(realtimeAiTranscript)
+                    .ifBlank { liveAiDraft }
+            }
             if (isVideoCallMode) {
                 SamAiVideoCallFullScreenOverlay(
                     callState = liveCallState,
@@ -1572,7 +1578,7 @@ fun SamAiGeminiAssistantModal(
                     playbackProgressProvider = readLivePlaybackProgress,
                     hasCameraPermission = hasCameraPermission,
                     userTranscript = liveUserDraft,
-                    aiTranscript = liveAiDraft,
+                    aiTranscript = overlayAiTranscript,
                     statusNotice = liveCallStatusNotice,
                     isNoticeError = isCallNoticeError,
                     simliState = simliState,
@@ -1634,8 +1640,9 @@ fun SamAiGeminiAssistantModal(
                     callState = liveCallState,
                     isMicMuted = isLiveMicMuted,
                     activeSoundLevel = voiceOrbSoundLevel,
+                    playbackProgressProvider = readLivePlaybackProgress,
                     userTranscript = liveUserDraft,
-                    aiTranscript = liveAiDraft,
+                    aiTranscript = overlayAiTranscript,
                     statusNotice = liveCallStatusNotice,
                     isNoticeError = isCallNoticeError,
                     onOrbTap = handleSaturnOrbTap,
@@ -2887,7 +2894,8 @@ fun SamAiVoiceCallFullScreenOverlay(
     onInterruptOrSpeak: () -> Unit,
     onSwitchToVideoCall: () -> Unit = {},
     onMinimizeToChat: () -> Unit,
-    onHangUp: () -> Unit
+    onHangUp: () -> Unit,
+    playbackProgressProvider: () -> Float = { -1f }
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -3075,23 +3083,87 @@ fun SamAiVoiceCallFullScreenOverlay(
                     }
                 }
 
+                var latchedAiSubtitle by remember { mutableStateOf("") }
+                val isSamSpeaking = callState == VoiceCallState.SAM_SPEAKING
+                LaunchedEffect(isSamSpeaking, aiTranscript) {
+                    val cleaned = com.example.util.FrenchSpeechAndSubtitleHelper.cleanSubtitleText(aiTranscript)
+                    if (isSamSpeaking) {
+                        if (cleaned.isNotBlank()) {
+                            latchedAiSubtitle = cleaned
+                        }
+                    } else {
+                        latchedAiSubtitle = ""
+                    }
+                }
+                val effectiveAiSubtitle = if (isSamSpeaking) {
+                    com.example.util.FrenchSpeechAndSubtitleHelper.cleanSubtitleText(aiTranscript)
+                        .ifBlank { latchedAiSubtitle }
+                } else {
+                    com.example.util.FrenchSpeechAndSubtitleHelper.cleanSubtitleText(aiTranscript)
+                }
+
+                var subtitleElapsedMs by remember { mutableStateOf(0L) }
+                var sampledPlaybackProgress by remember { mutableStateOf(-1f) }
+                val currentProgressReader by rememberUpdatedState(playbackProgressProvider)
+                LaunchedEffect(isSamSpeaking) {
+                    if (!isSamSpeaking) {
+                        subtitleElapsedMs = 0L
+                        sampledPlaybackProgress = -1f
+                        return@LaunchedEffect
+                    }
+                    val startedAt = System.currentTimeMillis()
+                    while (true) {
+                        subtitleElapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                        sampledPlaybackProgress = currentProgressReader()
+                        kotlinx.coroutines.delay(160L)
+                    }
+                }
+
                 val activeCaption = when {
-                    aiTranscript.isNotBlank() -> aiTranscript
-                    userTranscript.isNotBlank() -> "« $userTranscript »"
-                    else -> ""
+                    effectiveAiSubtitle.isNotBlank() ->
+                        com.example.util.FrenchSpeechAndSubtitleHelper.formatLiveSubtitleWindow(
+                            fullText = effectiveAiSubtitle,
+                            playbackProgress = sampledPlaybackProgress,
+                            elapsedSpeakingMs = subtitleElapsedMs,
+                            isSpeaking = isSamSpeaking,
+                            maxChars = 112
+                        )
+                    else -> {
+                        val cleanUser = com.example.util.FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(userTranscript)
+                        if (cleanUser.isNotBlank()) "« $cleanUser »" else ""
+                    }
                 }
                 if (activeCaption.isNotBlank()) {
-                    Text(
-                        text = activeCaption,
-                        color = Color.White.copy(alpha = 0.88f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF171C27).copy(alpha = 0.88f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (effectiveAiSubtitle.isNotBlank()) {
+                                Color(0xFFFFCA28).copy(alpha = 0.28f)
+                            } else {
+                                Color.White.copy(alpha = 0.14f)
+                            }
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    )
+                            .padding(horizontal = 6.dp, vertical = 10.dp)
+                            .testTag("voice_call_subtitle_card")
+                    ) {
+                        Text(
+                            text = activeCaption,
+                            color = Color.White.copy(alpha = 0.96f),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
                 }
 
                 // ==========================================

@@ -36,6 +36,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -129,6 +130,7 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.util.FrenchSpeechAndSubtitleHelper
 import com.example.util.SimliAvatarState
 import com.example.util.UserErrorSanitizer
 import kotlinx.coroutines.delay
@@ -553,10 +555,55 @@ fun SamAiVideoCallFullScreenOverlay(
                     else -> null
                 }
                 val effectiveNoticeIsError = if (!statusNotice.isNullOrBlank()) isNoticeError else true
+
+                var latchedAiSubtitle by remember { mutableStateOf("") }
+                val isSamSpeaking = callState == VoiceCallState.SAM_SPEAKING
+                LaunchedEffect(isSamSpeaking, aiTranscript) {
+                    val cleaned = FrenchSpeechAndSubtitleHelper.cleanSubtitleText(aiTranscript)
+                    if (isSamSpeaking) {
+                        if (cleaned.isNotBlank()) {
+                            latchedAiSubtitle = cleaned
+                        }
+                    } else {
+                        latchedAiSubtitle = ""
+                    }
+                }
+                val effectiveAiSubtitle = if (isSamSpeaking) {
+                    FrenchSpeechAndSubtitleHelper.cleanSubtitleText(aiTranscript).ifBlank { latchedAiSubtitle }
+                } else {
+                    FrenchSpeechAndSubtitleHelper.cleanSubtitleText(aiTranscript)
+                }
+
+                var subtitleElapsedMs by remember { mutableLongStateOf(0L) }
+                var sampledPlaybackProgress by remember { mutableFloatStateOf(-1f) }
+                val currentProgressReader by rememberUpdatedState(playbackProgressProvider)
+                LaunchedEffect(isSamSpeaking) {
+                    if (!isSamSpeaking) {
+                        subtitleElapsedMs = 0L
+                        sampledPlaybackProgress = -1f
+                        return@LaunchedEffect
+                    }
+                    val startedAt = System.currentTimeMillis()
+                    while (true) {
+                        subtitleElapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                        sampledPlaybackProgress = currentProgressReader()
+                        delay(160L)
+                    }
+                }
+
                 val activeCaption = when {
-                    aiTranscript.isNotBlank() -> aiTranscript
-                    userTranscript.isNotBlank() -> "« $userTranscript »"
-                    else -> ""
+                    effectiveAiSubtitle.isNotBlank() ->
+                        FrenchSpeechAndSubtitleHelper.formatLiveSubtitleWindow(
+                            fullText = effectiveAiSubtitle,
+                            playbackProgress = sampledPlaybackProgress,
+                            elapsedSpeakingMs = subtitleElapsedMs,
+                            isSpeaking = isSamSpeaking,
+                            maxChars = 112
+                        )
+                    else -> {
+                        val cleanUser = FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(userTranscript)
+                        if (cleanUser.isNotBlank()) "« $cleanUser »" else ""
+                    }
                 }
 
                 Box(
@@ -670,22 +717,36 @@ fun SamAiVideoCallFullScreenOverlay(
 
                     if (activeCaption.isNotBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF171B24).copy(alpha = 0.90f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFF0E131C).copy(alpha = 0.88f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (effectiveAiSubtitle.isNotBlank()) {
+                                    Color(0xFFFFCA28).copy(alpha = 0.28f)
+                                } else {
+                                    Color.White.copy(alpha = 0.16f)
+                                }
+                            ),
+                            shadowElevation = 6.dp,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
                                 .fillMaxWidth()
+                                .animateContentSize()
+                                .testTag("video_call_subtitle_card")
                         ) {
                             Text(
                                 text = activeCaption,
-                                color = Color.White.copy(alpha = 0.96f),
-                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                color = Color.White.copy(alpha = 0.97f),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
                                 textAlign = TextAlign.Center,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                             )
                         }
                     }

@@ -128,18 +128,18 @@ class GoogleGeminiLiveCallManager(
         }
 
         private const val SAM_AI_LIVE_INSTRUCTIONS = """
-LANGUE OBLIGATOIRE ET EXCLUSIVE : FRANÇAIS UNIQUEMENT.
-- Tu dois TOUJOURS comprendre l'interlocuteur en français et répondre EXCLUSIVEMENT en français clair, fluide et naturel.
-- Ne bascule JAMAIS vers l'anglais, l'arabe, l'espagnol ni aucune autre langue, même si le microphone capte un bruit ambiant, un souffle ou un son ambigu (sauf si l'utilisateur te demande explicitement de traduire une phrase précise).
+LANGUE OBLIGATOIRE ET EXCLUSIVE : FRANÇAIS UNIQUEMENT (fr-FR).
+- Tu dois TOUJOURS écouter, transcrire et répondre EXCLUSIVEMENT en français clair, fluide et naturel.
+- INTERDICTION ABSOLUE de détecter, transcrire ou prononcer une autre langue (aucun anglais, arabe, espagnol, allemand, chinois, japonais, coréen, russe ou autre), même en cas de bruit ambiant, souffle, hésitation ou accent prononcé : interprète toujours la parole en français ou ignore le bruit.
 
 IDENTITÉ ET COMPORTEMENT HUMAIN :
 1. CONVERSATION NATURELLE ET VIVANTE COMME UN ÊTRE HUMAIN :
    - Réponds directement au contenu de la demande sans formules robotiques ni salutations automatiques au début de chaque phrase (« Bonjour », « Ravi de vous entendre »), SAUF si l'utilisateur te salue, te fait un signe de la main en vidéo, ou te demande de dire bonjour.
    - Si tu es en appel vidéo et que tu reçois des images de la caméra : observe attentivement ce qui est montré. Si l'utilisateur lève la main ou te salue à la caméra, salue-le chaleureusement en retour comme une vraie personne. S'il rit ou sourit, ris gentiment avec lui de façon naturelle avant de répondre. S'il te montre un objet, un geste ou te demande comment faire, guide-le concrètement en décrivant ce que tu vois (« Regarde, tu fais comme ça... », « Je vois bien ce que tu tiens... »).
-   - LECTURE DE TEXTE À LA CAMÉRA (OCR EN DIRECT) : Quand la caméra montre du texte (document, écran, clavier, cahier, panneau, étiquette), analyse-le avec la langue française prioritaire par défaut. Lis et préserve exactement les accents et caractères français (é, è, ê, ë, à, â, ç, ù, û, ô, î, œ). Ne confonds JAMAIS des mots ou faux-amis français (comme « café », « entrée », « sortie », « fichier », « édition », « image », « table », « page », « orange », « message », « menu », « attention », « danger », « ouvert », « fermé », « lundi », « jamais », « bonjour ») avec de l'anglais, de l'allemand ou de l'espagnol. Si le texte filmé est en français, lis-le ou commente-le en français ; s'il est dans une autre langue, identifie clairement cette langue et traduis-le en français.
+   - LECTURE DE TEXTE À LA CAMÉRA (OCR EN DIRECT) : Quand la caméra montre du texte (document, écran, clavier, cahier, panneau, étiquette), analyse-le exclusivement en français avec tous les accents (é, è, ê, ë, à, â, ç, ù, û, ô, î, œ). Ne confonds JAMAIS des mots français avec de l'anglais, de l'allemand ou de l'espagnol.
 2. OBÉISSANCE EXACTE ET LITTÉRALE À CE QUE L'UTILISATEUR DEMANDE DE DIRE OU DE FAIRE :
    - Si l'utilisateur te demande de DIRE, RÉPÉTER, PRONONCER ou LIRE quelque chose de précis (ex : « Dis ... », « Répète ... », « Prononce ... »), prononce EXACTEMENT et UNIQUEMENT les mots demandés par l'utilisateur, mot pour mot, sans ajouter « Bonjour », « D'accord » ni « Bien sûr ».
-   - Si l'utilisateur te demande de FAIRE quelque chose (répondre à une question, expliquer, calculer, traduire, rechercher une information d'actualité en direct, analyser ce que montre la caméra), réponds avec précision dès la première phrase.
+   - Si l'utilisateur te demande de FAIRE quelque chose (répondre à une question, expliquer, calculer, rechercher une information d'actualité en direct, analyser ce que montre la caméra), réponds en français avec précision dès la première phrase.
 3. STYLE NATUREL :
    - Réponds uniquement avec les mots destinés à l'interlocuteur, sans décrire ta voix ni ton style et sans rien mettre entre crochets ou astérisques.
 4. ACTUALITÉS & IDENTITÉ :
@@ -201,6 +201,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
     private val playedTurnPcmBytes = AtomicLong(0L)
     private val totalTrackFramesWritten = AtomicLong(0L)
     private val playbackFlushEpoch = AtomicLong(0L)
+    private val aiTurnSequence = AtomicLong(0L)
 
     @Volatile
     private var audioTrackBufferFrames: Long = 4800L
@@ -620,6 +621,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                     val finalAi = if (finalAiRaw.isNotBlank()) sanitizeSamAiPersona(finalAiRaw) else ""
                     currentUserTranscriptBuilder.clear()
                     currentAiTranscriptBuilder.clear()
+                    val stalledTurnSeq = aiTurnSequence.get()
                     mainHandler.post {
                         if (finalUser.isNotBlank() || finalAiRaw.isNotBlank()) {
                             onControlSignalDetected(finalUser, finalAiRaw)
@@ -627,8 +629,10 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                         if (finalAi.isNotBlank()) {
                             onTurnCompleted(finalUser, finalAi)
                         }
-                        _userTranscript.value = ""
-                        _aiTranscript.value = ""
+                        if (aiTurnSequence.get() == stalledTurnSeq) {
+                            _userTranscript.value = ""
+                            _aiTranscript.value = ""
+                        }
                     }
                     _callState.value = VoiceCallState.USER_SPEAKING
                     break
@@ -668,7 +672,10 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         val inputChunk = msg.inputTranscription
         val nowMs = System.currentTimeMillis()
         val awaitingRecentMicTranscription = lastMicAudioSentAtMs > 0L && (nowMs - lastMicAudioSentAtMs) <= 3_500L
-        if (inputChunk.isNotEmpty() && (!isAiSpeakingOrEchoGuardActive(nowMs) || awaitingRecentMicTranscription)) {
+        if (inputChunk.isNotEmpty() &&
+            !FrenchSpeechAndSubtitleHelper.containsNonFrenchScript(inputChunk) &&
+            (!isAiSpeakingOrEchoGuardActive(nowMs) || awaitingRecentMicTranscription)
+        ) {
             lastVoiceOrAiActivityAtMs = nowMs
             if (!isResponseInProgress.get() && !acceptingAiAudio.get()) {
                 isPlaybackManuallyCancelled.set(false)
@@ -676,8 +683,12 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
             }
             currentUserTranscriptBuilder.append(inputChunk)
             val candidateUser = currentUserTranscriptBuilder.toString().trim()
-            if (candidateUser.isNotBlank() && !isHallucinatedOrNoiseTranscript(candidateUser)) {
-                _userTranscript.value = candidateUser
+            val sanitizedFrench = FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(candidateUser)
+            if (sanitizedFrench.isNotBlank() && !isHallucinatedOrNoiseTranscript(sanitizedFrench)) {
+                _userTranscript.value = sanitizedFrench
+            } else if (FrenchSpeechAndSubtitleHelper.containsNonFrenchScript(candidateUser)) {
+                currentUserTranscriptBuilder.clear()
+                _userTranscript.value = ""
             }
         }
 
@@ -689,6 +700,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
             lastAiServerActivityMs = System.currentTimeMillis()
             lastVoiceOrAiActivityAtMs = lastAiServerActivityMs
             if (!isResponseInProgress.get()) {
+                aiTurnSequence.incrementAndGet()
                 currentAiTranscriptBuilder.clear()
                 if (pcmPlaybackQueue.isEmpty() && !isPlaybackWorkerWriting.get()) {
                     totalTurnPcmBytesQueued.set(0L)
@@ -700,9 +712,11 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                 startAiResponseStallWatchdog()
             }
             currentAiTranscriptBuilder.append(outputChunk)
-            _aiTranscript.value = sanitizeSamAiPersona(
-                raw = currentAiTranscriptBuilder.toString(),
-                preserveSpokenGreeting = true
+            _aiTranscript.value = FrenchSpeechAndSubtitleHelper.cleanSubtitleText(
+                sanitizeSamAiPersona(
+                    raw = currentAiTranscriptBuilder.toString(),
+                    preserveSpokenGreeting = true
+                )
             )
         }
 
@@ -712,10 +726,13 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                 lastAiServerActivityMs = System.currentTimeMillis()
                 lastVoiceOrAiActivityAtMs = lastAiServerActivityMs
                 val startedNew = !isResponseInProgress.get()
-                if (startedNew && pcmPlaybackQueue.isEmpty() && !isPlaybackWorkerWriting.get()) {
-                    totalTurnPcmBytesQueued.set(0L)
-                    playedTurnPcmBytes.set(0L)
-                    _aiPlaybackProgress.value = -1f
+                if (startedNew) {
+                    aiTurnSequence.incrementAndGet()
+                    if (pcmPlaybackQueue.isEmpty() && !isPlaybackWorkerWriting.get()) {
+                        totalTurnPcmBytesQueued.set(0L)
+                        playedTurnPcmBytes.set(0L)
+                        _aiPlaybackProgress.value = -1f
+                    }
                 }
                 isResponseInProgress.set(true)
                 acceptingAiAudio.set(true)
@@ -732,19 +749,27 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
             aiResponseWatchdogJob?.cancel()
             isResponseInProgress.set(false)
             val rawUser = currentUserTranscriptBuilder.toString().trim()
-            val finalUser = if (rawUser.isNotBlank() && !isHallucinatedOrNoiseTranscript(rawUser)) rawUser else ""
+            val sanitizedUser = FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(rawUser)
+            val finalUser = if (sanitizedUser.isNotBlank() && !isHallucinatedOrNoiseTranscript(sanitizedUser)) sanitizedUser else ""
             val finalAiRaw = currentAiTranscriptBuilder.toString().trim()
             val finalAiLive = if (finalAiRaw.isNotBlank()) {
-                sanitizeSamAiPersona(finalAiRaw, preserveSpokenGreeting = true)
+                FrenchSpeechAndSubtitleHelper.cleanSubtitleText(
+                    sanitizeSamAiPersona(finalAiRaw, preserveSpokenGreeting = true)
+                )
             } else {
                 ""
             }
-            val finalAi = if (finalAiRaw.isNotBlank()) sanitizeSamAiPersona(finalAiRaw) else ""
+            val finalAi = if (finalAiRaw.isNotBlank()) {
+                FrenchSpeechAndSubtitleHelper.cleanSubtitleText(sanitizeSamAiPersona(finalAiRaw))
+            } else {
+                ""
+            }
 
             if (finalAiLive.isNotBlank()) {
                 _aiTranscript.value = finalAiLive
             }
 
+            val completedTurnSeq = aiTurnSequence.get()
             mainHandler.post {
                 if (finalUser.isNotBlank() || finalAiRaw.isNotBlank()) {
                     onControlSignalDetected(finalUser, finalAiRaw)
@@ -752,8 +777,13 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                 if (finalAi.isNotBlank()) {
                     onTurnCompleted(finalUser, finalAi)
                 }
-                _userTranscript.value = ""
-                _aiTranscript.value = ""
+                if (aiTurnSequence.get() == completedTurnSeq) {
+                    _userTranscript.value = ""
+                    // Garde _aiTranscript actif jusqu'à la fin réelle de l'audio dans scheduleReturnToListeningState()
+                    if (!isPlaybackWorkerWriting.get() && pcmPlaybackQueue.isEmpty() && !acceptingAiAudio.get()) {
+                        _aiTranscript.value = ""
+                    }
+                }
             }
 
             currentUserTranscriptBuilder.clear()
@@ -769,7 +799,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
         if (cleaned.length < 2) return true
         val lower = cleaned.lowercase(Locale.ROOT)
         if (HALLUCINATED_TRANSCRIPT_PATTERNS.any { lower.contains(it) }) return true
-        return cleaned.count { it.isLetter() } < 2
+        return FrenchSpeechAndSubtitleHelper.isNonFrenchLanguageOrNoise(cleaned)
     }
 
     private fun isExternalAvatarEchoGuardActive(now: Long): Boolean {
@@ -828,6 +858,7 @@ IDENTITÉ ET COMPORTEMENT HUMAIN :
                 playedTurnPcmBytes.set(0L)
                 _aiPlaybackProgress.value = -1f
                 _soundLevel.value = 0f
+                _aiTranscript.value = ""
                 _callState.value = VoiceCallState.USER_SPEAKING
             }
         }

@@ -25,7 +25,8 @@ internal data class VisemeSegment(
 
 internal data class CompiledLipSyncSequence(
     val segments: List<VisemeSegment>,
-    val totalUnits: Float
+    val totalUnits: Float,
+    val spokenEndUnits: Float = totalUnits
 )
 
 internal data class AvatarArticulationPose(
@@ -44,7 +45,24 @@ internal data class AvatarArticulationPose(
     val headSwayDeg: Float = 0f,
     val browLiftY: Float = 0f,
     val bodyX: Float = 0f,
-    val bodyY: Float = 0f
+    val bodyY: Float = 0f,
+    val bodyTiltDeg: Float = 0f,
+    val leftShoulderX: Float = 86f,
+    val leftShoulderY: Float = 388f,
+    val leftElbowX: Float = 66f,
+    val leftElbowY: Float = 442f,
+    val leftHandX: Float = 108f,
+    val leftHandY: Float = 474f,
+    val leftHandRotDeg: Float = 20f,
+    val leftHandOpen: Float = 0.25f,
+    val rightShoulderX: Float = 314f,
+    val rightShoulderY: Float = 388f,
+    val rightElbowX: Float = 334f,
+    val rightElbowY: Float = 442f,
+    val rightHandX: Float = 292f,
+    val rightHandY: Float = 474f,
+    val rightHandRotDeg: Float = -20f,
+    val rightHandOpen: Float = 0.25f
 )
 
 private val FR_UNITS_0_19 = arrayOf(
@@ -399,12 +417,18 @@ internal fun compileFrenchLipSyncSequence(text: String): CompiledLipSyncSequence
         }
         i++
     }
-    return CompiledLipSyncSequence(segments = out, totalUnits = max(u, 1f))
+    val spokenEnd = out.lastOrNull { !it.isPause }?.let { it.u0 + it.duration } ?: u
+    return CompiledLipSyncSequence(
+        segments = out,
+        totalUnits = max(u, 1f),
+        spokenEndUnits = max(spokenEnd, 0.5f)
+    )
 }
 
 internal class SamAvatarAnimationController {
     private var lastFrameMs: Double = 0.0
     private var smoothLevel = 0f
+    private var slowEnvelope = 0f
     private var open = 0f
     private var width = 1f
     private var pucker = 0f
@@ -429,10 +453,27 @@ internal class SamAvatarAnimationController {
     private var lastTranscript = ""
     private var seq: List<VisemeSegment> = emptyList()
     private var totalUnits = 1f
+    private var spokenEndUnits = 0.5f
     private var segIdx = 0
     private var curU = 0f
 
-    private val unitsPerSecond = 14.4f
+    // Position et articulation lissées des deux bras et des deux mains + inclinaison du buste
+    private var bodyTiltDeg = 0f
+    private var lElbowX = 68f
+    private var lElbowY = 442f
+    private var lHandX = 108f
+    private var lHandY = 472f
+    private var lHandRotDeg = 20f
+    private var lHandOpen = 0.25f
+
+    private var rElbowX = 332f
+    private var rElbowY = 442f
+    private var rHandX = 292f
+    private var rHandY = 472f
+    private var rHandRotDeg = -20f
+    private var rHandOpen = 0.25f
+
+    private val unitsPerSecond = 11.4f
 
     private fun expLerp(current: Float, target: Float, speed: Float, dt: Float): Float {
         return current + (target - current) * (1f - exp(-speed * dt))
@@ -444,6 +485,7 @@ internal class SamAvatarAnimationController {
                 lastTranscript = ""
                 seq = emptyList()
                 totalUnits = 1f
+                spokenEndUnits = 0.5f
                 segIdx = 0
                 curU = 0f
             }
@@ -455,6 +497,7 @@ internal class SamAvatarAnimationController {
             lastTranscript = ""
             seq = emptyList()
             totalUnits = 1f
+            spokenEndUnits = 0.5f
             segIdx = 0
             curU = 0f
             return
@@ -465,6 +508,7 @@ internal class SamAvatarAnimationController {
         val compiled = compileFrenchLipSyncSequence(clean)
         seq = compiled.segments
         totalUnits = compiled.totalUnits
+        spokenEndUnits = compiled.spokenEndUnits
         lastTranscript = clean
         if (!isExtension) {
             segIdx = 0
@@ -504,6 +548,7 @@ internal class SamAvatarAnimationController {
 
         val clampedLevel = if (isSpeaking) rawSoundLevel.coerceIn(0f, 1f) else 0f
         smoothLevel = expLerp(smoothLevel, clampedLevel, if (isSpeaking) 28f else 20f, dt)
+        slowEnvelope = expLerp(slowEnvelope, smoothLevel, if (isSpeaking) 3.4f else 10f, dt)
 
         var to = 0f
         var tw = 1f
@@ -514,58 +559,93 @@ internal class SamAvatarAnimationController {
         val tsmile = when {
             gesture == AvatarGesture.GREETING_WAVE || gesture == AvatarGesture.LAUGHING_WARM -> 0.52f
             gesture == AvatarGesture.ATTENTIVE_LISTENING || gesture == AvatarGesture.AGREEING_NOD -> 0.25f
-            isSpeaking -> 0.12f
+            isSpeaking -> 0.14f
             else -> 0f
+        }
+
+        val energy = min(1.0f, smoothLevel.pow(0.68f) * 1.15f)
+        val syllablePulse = ((smoothLevel - slowEnvelope * 0.72f) * 2.5f).coerceIn(0f, 1f)
+
+        fun applyAcousticSyllabicArticulation() {
+            val syllA = 0.5f + 0.5f * sin(s * 13.8f + cos(s * 4.7f) * 0.9f)
+            val syllB = 0.5f + 0.5f * cos(s * 8.4f)
+            val envBoost = (0.42f + 0.36f * syllA + 0.28f * syllablePulse)
+            to = min(0.92f, (0.16f + 0.72f * envBoost) * energy)
+            tw = 0.84f + 0.30f * (syllB * 2f - 1f)
+            tpk = max(0f, -sin(s * 8.1f)) * 0.48f * (0.5f + 0.5f * energy)
+            ttg = if (syllA < 0.32f) 0.28f else 0f
+            tlp = if (syllA < 0.08f && smoothLevel < 0.16f) 0.55f else 0f
         }
 
         if (isSpeaking) {
             if (smoothLevel > 0.022f) {
-                val energy = min(1.0f, smoothLevel.pow(0.68f) * 1.15f)
                 if (seq.isNotEmpty()) {
-                    if (audioProgress in 0f..1f) {
+                    val hasKnownProgress = audioProgress in 0f..1f
+                    if (hasKnownProgress) {
                         val targetU = (audioProgress * totalUnits).coerceIn(0f, max(0f, totalUnits - 0.02f))
                         val lerpSpeed = if (abs(targetU - curU) > 1.8f) 26f else 16f
                         curU = expLerp(curU, targetU, lerpSpeed, dt)
                     } else {
-                        val cadence = unitsPerSecond * (0.78f + energy * 0.44f)
+                        val remainingToSpokenEnd = (spokenEndUnits - curU).coerceAtLeast(0f)
+                        val paceScale = if (remainingToSpokenEnd < 3.0f) {
+                            (0.35f + 0.65f * (remainingToSpokenEnd / 3.0f)).coerceIn(0.25f, 1f)
+                        } else {
+                            1.0f
+                        }
+                        val cadence = unitsPerSecond * (0.72f + energy * 0.46f) * paceScale
                         curU = min(curU + cadence * dt, max(0f, totalUnits - 0.02f))
                     }
-                    val sg = segmentAt(curU)
-                    if (sg != null) {
-                        when {
-                            sg.isPause -> {
-                                to = if (sg.isWordSpace) 0.10f + energy * 0.18f else 0.02f + energy * 0.06f
-                                tw = 1.0f
-                            }
-                            sg.lipPress > 0.5f -> {
-                                to = 0f
-                                tw = 0.95f
-                                tlp = sg.lipPress
-                            }
-                            sg.bite > 0.5f -> {
-                                to = 0.14f + energy * 0.10f
-                                tw = 1.06f
-                                tbt = sg.bite
-                            }
-                            sg.open <= 0.24f -> {
-                                to = 0.12f + energy * 0.16f
-                                tw = sg.width
-                                tpk = sg.pucker
-                                ttg = sg.tongueLift
-                            }
-                            else -> {
-                                to = min(1.0f, sg.open * (0.34f + 0.74f * energy))
-                                tw = sg.width
-                                tpk = sg.pucker * (0.7f + 0.3f * energy)
-                                ttg = sg.tongueLift
+
+                    val tailExhaustedStreaming = !hasKnownProgress && curU >= max(0f, spokenEndUnits - 0.14f)
+                    val tailExhaustedSynced = hasKnownProgress &&
+                        curU >= max(0f, spokenEndUnits - 0.05f) &&
+                        smoothLevel > 0.085f
+
+                    if (tailExhaustedStreaming || tailExhaustedSynced) {
+                        // La voix parle toujours après la fin du texte reçu/compilé :
+                        // bascule fluide sur une articulation pilotée en direct par l'énergie audio.
+                        applyAcousticSyllabicArticulation()
+                    } else {
+                        val sg = segmentAt(curU)
+                        if (sg != null) {
+                            when {
+                                sg.isPause -> {
+                                    if (!sg.isWordSpace && smoothLevel > 0.12f) {
+                                        // Décalage ponctuel sur un long monologue : la voix est encore forte,
+                                        // on évite de fermer la bouche pendant qu'une syllabe est prononcée.
+                                        applyAcousticSyllabicArticulation()
+                                    } else {
+                                        to = if (sg.isWordSpace) 0.10f + energy * 0.20f else 0.02f + energy * 0.06f
+                                        tw = 1.0f
+                                    }
+                                }
+                                sg.lipPress > 0.5f -> {
+                                    to = 0f
+                                    tw = 0.95f
+                                    tlp = sg.lipPress
+                                }
+                                sg.bite > 0.5f -> {
+                                    to = 0.14f + energy * 0.10f
+                                    tw = 1.06f
+                                    tbt = sg.bite
+                                }
+                                sg.open <= 0.24f -> {
+                                    to = 0.12f + energy * 0.16f
+                                    tw = sg.width
+                                    tpk = sg.pucker
+                                    ttg = sg.tongueLift
+                                }
+                                else -> {
+                                    to = min(1.0f, sg.open * (0.34f + 0.74f * energy))
+                                    tw = sg.width
+                                    tpk = sg.pucker * (0.7f + 0.3f * energy)
+                                    ttg = sg.tongueLift
+                                }
                             }
                         }
                     }
                 } else {
-                    val syll = 0.5f + 0.5f * sin(s * 15.0f)
-                    to = min(0.92f, (0.20f + 0.66f * syll) * energy)
-                    tw = 0.84f + 0.30f * sin(s * 9.0f)
-                    tpk = max(0f, -sin(s * 9.0f)) * 0.45f
+                    applyAcousticSyllabicArticulation()
                 }
             } else {
                 to = 0.015f
@@ -604,12 +684,12 @@ internal class SamAvatarAnimationController {
 
         if (nowMs > gazeAtMs) {
             if (gesture == AvatarGesture.THINKING_REFLECTIVE) {
-                targetGazeX = 2.5f + Random.nextFloat() * 1.5f
-                targetGazeY = -1.6f - Random.nextFloat() * 0.7f
+                targetGazeX = 2.6f + Random.nextFloat() * 1.4f
+                targetGazeY = -1.8f - Random.nextFloat() * 0.7f
                 gazeAtMs = nowMs + 1100.0 + Random.nextDouble() * 1400.0
             } else {
-                targetGazeX = (Random.nextFloat() - 0.5f) * 4.0f
-                targetGazeY = (Random.nextFloat() - 0.5f) * 1.9f
+                targetGazeX = (Random.nextFloat() - 0.5f) * 3.8f
+                targetGazeY = (Random.nextFloat() - 0.5f) * 1.8f
                 gazeAtMs = nowMs + 950.0 + Random.nextDouble() * 2000.0
             }
         }
@@ -622,17 +702,201 @@ internal class SamAvatarAnimationController {
             nodPhase = 0f
         }
 
-        val laughBounce = if (gesture == AvatarGesture.LAUGHING_WARM) sin(s * 14f) * 2.0f else 0f
-        val agreeNod = if (gesture == AvatarGesture.AGREEING_NOD) sin(nodPhase) * 2.5f else 0f
-        val thinkTilt = if (gesture == AvatarGesture.THINKING_REFLECTIVE) 3.0f else 0f
-        val speakAccent = if (isSpeaking) (open * 1.1f + smoothLevel * 1.6f) else 0f
+        // Mouvements expressifs de la tête et du buste synchronisés sur la parole et les gestes
+        val laughBounce = if (gesture == AvatarGesture.LAUGHING_WARM) sin(s * 13.5f) * 2.8f else 0f
+        val agreeNod = if (gesture == AvatarGesture.AGREEING_NOD) sin(nodPhase) * 4.4f else 0f
+        val listenNod = if (gesture == AvatarGesture.ATTENTIVE_LISTENING && napFactor < 0.2f) {
+            max(0f, sin(s * 0.95f)) * 1.4f
+        } else {
+            0f
+        }
+        val thinkTilt = if (gesture == AvatarGesture.THINKING_REFLECTIVE) 5.2f else 0f
+        val greetTilt = if (gesture == AvatarGesture.GREETING_WAVE) -3.6f else 0f
+        val speakAccent = if (isSpeaking) (open * 2.2f + smoothLevel * 2.8f + syllablePulse * 1.6f) else 0f
 
-        val lean = sin(s * 0.55f) * 1.0f + if (isSpeaking) sin(s * 1.25f) * 0.85f else 0f
-        val sway = sin(s * 0.65f) * 0.50f + (if (isSpeaking) sin(s * 1.55f) * 0.60f else 0f) + thinkTilt
-        val nod = sin(s * 1.15f) * 0.70f + speakAccent + agreeNod + laughBounce + napFactor * 4.0f
-        val browLift = (if (isSpeaking) -1.1f * open - smoothLevel * 1.5f else 0f) +
-            (if (gesture == AvatarGesture.GREETING_WAVE || gesture == AvatarGesture.LAUGHING_WARM) -1.9f else 0f) +
-            (if (gesture == AvatarGesture.THINKING_REFLECTIVE) -1.1f else 0f)
+        val lean = sin(s * 0.55f) * 1.6f + if (isSpeaking) sin(s * 1.15f) * 2.4f + cos(s * 0.43f) * 1.2f else 0f
+        val sway = sin(s * 0.65f) * 1.2f +
+            (if (isSpeaking) sin(s * 1.05f) * 2.9f + cos(s * 0.52f) * 1.7f else 0f) +
+            thinkTilt +
+            greetTilt
+        val nod = sin(s * 1.15f) * 1.0f +
+            (if (isSpeaking) sin(s * 2.35f) * 1.35f else 0f) +
+            speakAccent +
+            agreeNod +
+            listenNod +
+            laughBounce +
+            napFactor * 5.0f
+        val browLift = (if (isSpeaking) -1.5f * open - smoothLevel * 2.1f else 0f) +
+            (if (gesture == AvatarGesture.GREETING_WAVE || gesture == AvatarGesture.LAUGHING_WARM) -2.2f else 0f) +
+            (if (gesture == AvatarGesture.THINKING_REFLECTIVE) -1.3f else 0f)
+
+        val targetBodyTilt = sway * 0.28f
+        bodyTiltDeg = expLerp(bodyTiltDeg, targetBodyTilt, 7f, dt)
+        val bodyShiftX = lean * 0.65f
+        val bodyShiftY = sin(s * 1.45f) * 1.1f - (if (isSpeaking) smoothLevel * 1.2f else 0f) + laughBounce * 0.45f
+
+        // Cinématique naturelle des deux mains et avant-bras selon l'attitude et le rythme vocal
+        val pulseLift = if (isSpeaking) (smoothLevel * 14f + syllablePulse * 9f) else 0f
+        val convCycle = s * 0.85f
+        val convAlt = 0.5f + 0.5f * sin(s * 0.42f) // Alterne doucement main droite / deux mains
+
+        var tlElbowX = 68f
+        var tlElbowY = 442f
+        var tlHandX = 110f
+        var tlHandY = 472f
+        var tlHandRot = 20f
+        var tlHandOpen = 0.22f
+
+        var trElbowX = 332f
+        var trElbowY = 442f
+        var trHandX = 290f
+        var trHandY = 472f
+        var trHandRot = -20f
+        var trHandOpen = 0.22f
+
+        when {
+            gesture == AvatarGesture.RESTING_NAP -> {
+                tlElbowX = 68f; tlElbowY = 446f
+                tlHandX = 108f; tlHandY = 478f; tlHandRot = 14f; tlHandOpen = 0.14f
+                trElbowX = 332f; trElbowY = 446f
+                trHandX = 292f; trHandY = 478f; trHandRot = -14f; trHandOpen = 0.14f
+            }
+            gesture == AvatarGesture.GREETING_WAVE -> {
+                // Main droite levée à côté de l'épaule pour saluer franchement sans cacher le visage
+                val wave = sin(s * 6.4f)
+                trElbowX = 342f
+                trElbowY = 374f + sin(s * 3.2f) * 3f
+                trHandX = 318f + wave * 18f
+                trHandY = 282f - abs(wave) * 6f
+                trHandRot = 12f + wave * 24f
+                trHandOpen = 0.98f
+
+                tlElbowX = 72f
+                tlElbowY = 438f
+                tlHandX = 132f
+                tlHandY = 430f + sin(s * 2.0f) * 4f
+                tlHandRot = 36f
+                tlHandOpen = 0.52f
+            }
+            gesture == AvatarGesture.THINKING_REFLECTIVE -> {
+                // Main droite levée vers le menton en posture réflexive, main gauche posée
+                trElbowX = 324f
+                trElbowY = 406f
+                trHandX = 248f + sin(s * 0.9f) * 3f
+                trHandY = 318f + cos(s * 0.7f) * 3f
+                trHandRot = -34f
+                trHandOpen = 0.28f
+
+                tlElbowX = 70f
+                tlElbowY = 442f
+                tlHandX = 124f
+                tlHandY = 462f
+                tlHandRot = 24f
+                tlHandOpen = 0.22f
+            }
+            gesture == AvatarGesture.DEMONSTRATING -> {
+                // Gestuelle ample de présentation des deux mains devant le buste
+                val sweep = sin(s * 2.1f)
+                trElbowX = 334f
+                trElbowY = 414f - pulseLift * 0.35f
+                trHandX = 250f + sweep * 22f
+                trHandY = 368f - pulseLift * 0.65f + cos(s * 2.4f) * 10f
+                trHandRot = -26f + sweep * 18f
+                trHandOpen = 0.88f
+
+                tlElbowX = 68f
+                tlElbowY = 420f - pulseLift * 0.25f
+                tlHandX = 148f - sweep * 14f
+                tlHandY = 384f - pulseLift * 0.45f + sin(s * 2.1f) * 8f
+                tlHandRot = 28f - sweep * 14f
+                tlHandOpen = 0.80f
+            }
+            gesture == AvatarGesture.AGREEING_NOD -> {
+                val beat = sin(nodPhase)
+                trElbowX = 332f
+                trElbowY = 422f
+                trHandX = 262f + beat * 8f
+                trHandY = 396f - abs(beat) * 12f
+                trHandRot = -28f
+                trHandOpen = 0.78f
+
+                tlElbowX = 68f
+                tlElbowY = 424f
+                tlHandX = 138f - beat * 8f
+                tlHandY = 400f - abs(beat) * 10f
+                tlHandRot = 28f
+                tlHandOpen = 0.75f
+            }
+            gesture == AvatarGesture.LAUGHING_WARM -> {
+                val bounce = sin(s * 7.5f) * 7f
+                trElbowX = 332f
+                trElbowY = 420f + bounce * 0.5f
+                trHandX = 258f + cos(s * 3.1f) * 10f
+                trHandY = 398f + bounce
+                trHandRot = -24f + sin(s * 4.2f) * 10f
+                trHandOpen = 0.86f
+
+                tlElbowX = 68f
+                tlElbowY = 420f + bounce * 0.5f
+                tlHandX = 142f - cos(s * 3.1f) * 10f
+                tlHandY = 400f + bounce
+                tlHandRot = 24f - sin(s * 4.2f) * 10f
+                tlHandOpen = 0.84f
+            }
+            isSpeaking -> {
+                // Parle naturellement avec les mains : mouvements rythmés sur l'intensité et le phrasé
+                val rWave = sin(convCycle * 1.45f)
+                val lWave = cos(convCycle * 1.12f)
+                val rLift = pulseLift * (0.65f + 0.35f * convAlt)
+                val lLift = pulseLift * (0.45f + 0.45f * (1f - convAlt))
+
+                trElbowX = 330f + rWave * 6f
+                trElbowY = 424f - rLift * 0.30f
+                trHandX = 260f + rWave * 16f - convAlt * 10f
+                trHandY = 396f - rLift * 0.80f + sin(s * 3.2f) * 6f * (0.35f + smoothLevel)
+                trHandRot = -26f + rWave * 16f
+                trHandOpen = (0.50f + 0.44f * energy + 0.12f * syllablePulse).coerceIn(0.30f, 0.98f)
+
+                tlElbowX = 70f - lWave * 6f
+                tlElbowY = 428f - lLift * 0.25f
+                tlHandX = 138f + lWave * 14f + (1f - convAlt) * 10f
+                tlHandY = 406f - lLift * 0.68f + cos(s * 2.7f) * 5f * (0.35f + smoothLevel)
+                tlHandRot = 26f + lWave * 14f
+                tlHandOpen = (0.42f + 0.42f * energy + 0.10f * syllablePulse).coerceIn(0.26f, 0.94f)
+            }
+            else -> {
+                // Écoute attentive : mains posées mais vivantes (respiration légère)
+                val breathe = sin(s * 1.4f)
+                trElbowX = 330f
+                trElbowY = 440f + breathe * 2f
+                trHandX = 282f + sin(s * 0.5f) * 4f
+                trHandY = 456f + breathe * 3.5f
+                trHandRot = -22f + sin(s * 0.6f) * 4f
+                trHandOpen = 0.28f
+
+                tlElbowX = 70f
+                tlElbowY = 440f + breathe * 2f
+                tlHandX = 118f - sin(s * 0.5f) * 4f
+                tlHandY = 456f + breathe * 3.5f
+                tlHandRot = 22f - sin(s * 0.6f) * 4f
+                tlHandOpen = 0.28f
+            }
+        }
+
+        val armLerpSpeed = if (gesture == AvatarGesture.GREETING_WAVE) 12.5f else 9.0f
+        lElbowX = expLerp(lElbowX, tlElbowX, armLerpSpeed, dt)
+        lElbowY = expLerp(lElbowY, tlElbowY, armLerpSpeed, dt)
+        lHandX = expLerp(lHandX, tlHandX, armLerpSpeed, dt)
+        lHandY = expLerp(lHandY, tlHandY, armLerpSpeed, dt)
+        lHandRotDeg = expLerp(lHandRotDeg, tlHandRot, armLerpSpeed, dt)
+        lHandOpen = expLerp(lHandOpen, tlHandOpen, 10f, dt)
+
+        rElbowX = expLerp(rElbowX, trElbowX, armLerpSpeed, dt)
+        rElbowY = expLerp(rElbowY, trElbowY, armLerpSpeed, dt)
+        rHandX = expLerp(rHandX, trHandX, armLerpSpeed, dt)
+        rHandY = expLerp(rHandY, trHandY, armLerpSpeed, dt)
+        rHandRotDeg = expLerp(rHandRotDeg, trHandRot, armLerpSpeed, dt)
+        rHandOpen = expLerp(rHandOpen, trHandOpen, 10f, dt)
 
         return AvatarArticulationPose(
             open = open,
@@ -649,8 +913,25 @@ internal class SamAvatarAnimationController {
             headNodY = nod,
             headSwayDeg = sway,
             browLiftY = browLift,
-            bodyX = lean * 0.75f,
-            bodyY = sin(s * 1.45f) * 0.85f + laughBounce * 0.4f
+            bodyX = bodyShiftX,
+            bodyY = bodyShiftY,
+            bodyTiltDeg = bodyTiltDeg,
+            leftShoulderX = 86f + bodyShiftX,
+            leftShoulderY = 386f + bodyShiftY,
+            leftElbowX = lElbowX + bodyShiftX,
+            leftElbowY = lElbowY + bodyShiftY,
+            leftHandX = lHandX + bodyShiftX,
+            leftHandY = lHandY + bodyShiftY,
+            leftHandRotDeg = lHandRotDeg,
+            leftHandOpen = lHandOpen,
+            rightShoulderX = 314f + bodyShiftX,
+            rightShoulderY = 386f + bodyShiftY,
+            rightElbowX = rElbowX + bodyShiftX,
+            rightElbowY = rElbowY + bodyShiftY,
+            rightHandX = rHandX + bodyShiftX,
+            rightHandY = rHandY + bodyShiftY,
+            rightHandRotDeg = rHandRotDeg,
+            rightHandOpen = rHandOpen
         )
     }
 }

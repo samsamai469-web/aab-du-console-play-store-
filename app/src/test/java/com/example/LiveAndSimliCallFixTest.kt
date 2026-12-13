@@ -12,6 +12,7 @@ import com.example.ui.components.hasNonBlackSampledPixels
 import com.example.ui.components.shouldAttachSimliVideoTrack
 import com.example.ui.components.shouldKeepVideoVisualDuringTransition
 import com.example.ui.components.shouldUseFallbackHtmlAvatar
+import com.example.util.FrenchSpeechAndSubtitleHelper
 import com.example.util.GoogleGeminiLiveCallManager
 import com.example.util.SimliAvatarState
 import com.example.util.computeSimliReconnectDelayMs
@@ -507,5 +508,132 @@ class LiveAndSimliCallFixTest {
             if (pose.open > maxOpen) maxOpen = pose.open
         }
         assertTrue(maxOpen > 0.1f)
+    }
+
+    @Test
+    fun nativeAvatar_keepsArticulatingPast90SecondsAndAnimatesHandsAndHead() {
+        val controller = SamAvatarAnimationController()
+        controller.updateTranscript(isSpeaking = true, transcript = "Bonjour, voici une longue explication.")
+
+        var maxOpenLateStreaming = 0f
+        var minRightHandY = Float.MAX_VALUE
+        var maxRightHandY = Float.MIN_VALUE
+        var minHeadSway = Float.MAX_VALUE
+        var maxHeadSway = Float.MIN_VALUE
+
+        // Simule 120 secondes de parole continue (16 ms/frame à 60fps -> pas de 20ms) en mode streaming (audioProgress = -1f)
+        for (i in 0..6000) {
+            val tMs = 1_000.0 + i * 20.0
+            val voiceWave = (0.45f + 0.40f * kotlin.math.abs(kotlin.math.sin(i * 0.25)).toFloat()).coerceIn(0f, 1f)
+            val pose = controller.step(
+                nowMs = tMs,
+                isSpeaking = true,
+                rawSoundLevel = voiceWave,
+                audioProgress = -1f,
+                gesture = AvatarGesture.SPEAKING_CONVERSATIONAL
+            )
+            assertFalse(pose.open.isNaN())
+            assertFalse(pose.leftHandX.isNaN())
+            assertFalse(pose.rightHandY.isNaN())
+
+            if (tMs >= 90_000.0) {
+                if (pose.open > maxOpenLateStreaming) maxOpenLateStreaming = pose.open
+            }
+            if (pose.rightHandY < minRightHandY) minRightHandY = pose.rightHandY
+            if (pose.rightHandY > maxRightHandY) maxRightHandY = pose.rightHandY
+            if (pose.headSwayDeg < minHeadSway) minHeadSway = pose.headSwayDeg
+            if (pose.headSwayDeg > maxHeadSway) maxHeadSway = pose.headSwayDeg
+        }
+
+        // Même après 90-120s avec un texte court, la bouche continue de s'ouvrir sur la voix réelle
+        assertTrue("La bouche s'est fermée après 90s ($maxOpenLateStreaming)", maxOpenLateStreaming > 0.25f)
+        // Les mains et la tête bougent réellement pendant la parole
+        assertTrue("Mouvement des mains insuffisant", (maxRightHandY - minRightHandY) > 10f)
+        assertTrue("Mouvement de tête insuffisant", (maxHeadSway - minHeadSway) > 3f)
+
+        // Salut de la main : la main droite monte franchement à côté de l'épaule
+        var waveHandY = Float.MAX_VALUE
+        for (i in 0..60) {
+            val pose = controller.step(
+                nowMs = 130_000.0 + i * 16.0,
+                isSpeaking = false,
+                rawSoundLevel = 0f,
+                audioProgress = -1f,
+                gesture = AvatarGesture.GREETING_WAVE
+            )
+            if (pose.rightHandY < waveHandY) waveHandY = pose.rightHandY
+        }
+        assertTrue("La main droite doit se lever pour saluer ($waveHandY)", waveHandY < 320f)
+    }
+
+    @Test
+    fun strictFrenchOnlyFilter_andCleanSyncedSubtitles_workAcrossLongSpeeches() {
+        // 1. Rejette strictement toute autre langue (arabe, anglais, espagnol, chinois, russe, coréen, allemand)
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("مرحبا كيف حالك"))
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Thank you very much"))
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("I'm sorry, I don't understand"))
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Hello, how are you today?"))
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Buenos días amigo, muchas gracias"))
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Guten Morgen, danke schön"))
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("こんにちは"))
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Привет как дела"))
+        assertEquals("", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Sous-titres réalisés par Amara.org"))
+
+        // 2. Préserve fidèlement la parole française naturelle (y compris noms burkinabè et formulations courtes)
+        assertEquals(
+            "Bonjour Sam, je suis à Ouagadougou au Burkina Faso.",
+            FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Bonjour Sam, je suis à Ouagadougou au Burkina Faso.")
+        )
+        assertEquals("Oui", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Oui"))
+        assertEquals("Rendez-vous à 14h30", FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Rendez-vous à 14h30"))
+        assertEquals(
+            "Comment on dit thank you en français ?",
+            FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript("Comment on dit thank you en français ?")
+        )
+
+        // 3. Nettoyage propre des sous-titres (markdown, balises, scripts parasites)
+        val dirtySubtitle = "**Bonjour** [GESTE:SALUT] voici la réponse مرحبا en français propre."
+        val cleaned = FrenchSpeechAndSubtitleHelper.cleanSubtitleText(dirtySubtitle)
+        assertFalse(cleaned.contains("**"))
+        assertFalse(cleaned.contains("[GESTE"))
+        assertFalse(cleaned.contains("مرحبا"))
+        assertTrue(cleaned.contains("Bonjour voici la réponse en français propre."))
+
+        // 4. Fenêtrage synchronisé des sous-titres sur un long discours
+        val longSpeech = "Première phrase pour bien démarrer notre explication. " +
+            "Deuxième phrase qui développe le point principal avec précision et clarté. " +
+            "Troisième phrase au milieu du discours pour vérifier le suivi en direct. " +
+            "Quatrième et dernière phrase qui conclut proprement l'explication complète."
+
+        val startWindow = FrenchSpeechAndSubtitleHelper.formatLiveSubtitleWindow(
+            fullText = longSpeech,
+            playbackProgress = 0.05f,
+            isSpeaking = true,
+            maxChars = 105
+        )
+        val middleWindow = FrenchSpeechAndSubtitleHelper.formatLiveSubtitleWindow(
+            fullText = longSpeech,
+            playbackProgress = 0.58f,
+            isSpeaking = true,
+            maxChars = 105
+        )
+        val endWindow = FrenchSpeechAndSubtitleHelper.formatLiveSubtitleWindow(
+            fullText = longSpeech,
+            playbackProgress = 0.96f,
+            isSpeaking = true,
+            maxChars = 105
+        )
+        val streamingMiddleWindow = FrenchSpeechAndSubtitleHelper.formatLiveSubtitleWindow(
+            fullText = longSpeech,
+            playbackProgress = -1f,
+            elapsedSpeakingMs = 10_500L,
+            isSpeaking = true,
+            maxChars = 105
+        )
+
+        assertTrue(startWindow.contains("Première phrase"))
+        assertTrue("Le sous-titre doit avancer vers le milieu ($middleWindow)", middleWindow.contains("Troisième phrase"))
+        assertTrue("Le sous-titre doit montrer la fin ($endWindow)", endWindow.contains("Quatrième et dernière phrase"))
+        assertTrue("Le secours streaming doit suivre l'horloge vocale ($streamingMiddleWindow)", streamingMiddleWindow.contains("Troisième phrase"))
     }
 }

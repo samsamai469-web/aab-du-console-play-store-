@@ -211,11 +211,15 @@ class SpeechRecognitionManager(private val context: Context) {
                         if (error == SpeechRecognizer.ERROR_NO_MATCH ||
                             error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                         ) {
-                            val partial = _partialText.value.trim()
+                            val partial = filterMatchForActiveLanguage(_partialText.value)
                             if (partial.isNotBlank()) {
                                 deliverSuccess(partial)
                             } else {
-                                val err = "Aucune parole détectée."
+                                val err = if (FrenchSpeechAndSubtitleHelper.isFrenchLanguageLabel(activeLanguage)) {
+                                    "Aucune parole française détectée."
+                                } else {
+                                    "Aucune parole détectée."
+                                }
                                 _state.value = State.Error(err)
                                 val stopCb = pendingStopCallback
                                 val errCb = activeOnError
@@ -243,7 +247,7 @@ class SpeechRecognitionManager(private val context: Context) {
                             return
                         }
 
-                        val partial = _partialText.value.trim()
+                        val partial = filterMatchForActiveLanguage(_partialText.value)
                         if (partial.isNotBlank()) {
                             deliverSuccess(partial)
                             return
@@ -288,13 +292,19 @@ class SpeechRecognitionManager(private val context: Context) {
                         if (token != nativeSessionToken) return
                         clearNativeTimeout()
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val best = matches?.firstOrNull { !it.isNullOrBlank() }?.trim()
-                            ?: _partialText.value.trim()
+                        val best = matches
+                            ?.mapNotNull { candidate -> filterMatchForActiveLanguage(candidate.orEmpty()).takeIf { it.isNotBlank() } }
+                            ?.firstOrNull()
+                            ?: filterMatchForActiveLanguage(_partialText.value)
                         destroyNativeRecognizer()
                         if (best.isNotBlank()) {
                             deliverSuccess(best)
                         } else {
-                            val err = "Aucune parole détectée."
+                            val err = if (FrenchSpeechAndSubtitleHelper.isFrenchLanguageLabel(activeLanguage)) {
+                                "Aucune parole française détectée."
+                            } else {
+                                "Aucune parole détectée."
+                            }
                             _state.value = State.Error(err)
                             val stopCb = pendingStopCallback
                             val errCb = activeOnError
@@ -309,7 +319,10 @@ class SpeechRecognitionManager(private val context: Context) {
                     override fun onPartialResults(partialResults: Bundle?) {
                         if (token != nativeSessionToken) return
                         val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val partial = matches?.firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+                        val partial = matches
+                            ?.mapNotNull { candidate -> filterMatchForActiveLanguage(candidate.orEmpty()).takeIf { it.isNotBlank() } }
+                            ?.firstOrNull()
+                            .orEmpty()
                         if (partial.isNotBlank()) {
                             hasDetectedSpeechInSession = true
                             _partialText.value = partial
@@ -323,6 +336,7 @@ class SpeechRecognitionManager(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, langTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
@@ -341,6 +355,16 @@ class SpeechRecognitionManager(private val context: Context) {
         }
     }
 
+    private fun filterMatchForActiveLanguage(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        return if (FrenchSpeechAndSubtitleHelper.isFrenchLanguageLabel(activeLanguage)) {
+            FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(trimmed)
+        } else {
+            trimmed
+        }
+    }
+
     private fun clearNativeTimeout() {
         nativeTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         nativeTimeoutRunnable = null
@@ -351,12 +375,16 @@ class SpeechRecognitionManager(private val context: Context) {
         val runnable = Runnable {
             if (token != nativeSessionToken) return@Runnable
             if (_state.value !is State.Listening && _state.value !is State.Processing) return@Runnable
-            val partial = _partialText.value.trim()
+            val partial = filterMatchForActiveLanguage(_partialText.value)
             destroyNativeRecognizer()
             if (partial.isNotBlank()) {
                 deliverSuccess(partial)
             } else {
-                val err = "Aucune parole détectée."
+                val err = if (FrenchSpeechAndSubtitleHelper.isFrenchLanguageLabel(activeLanguage)) {
+                    "Aucune parole française détectée."
+                } else {
+                    "Aucune parole détectée."
+                }
                 _state.value = State.Error(err)
                 val stopCb = pendingStopCallback
                 val errCb = activeOnError
@@ -633,11 +661,15 @@ class SpeechRecognitionManager(private val context: Context) {
 
             val result = whisperService.transcribeAudio(audioFile, activeLanguage)
             result.onSuccess { transcribed ->
-                val clean = transcribed.trim()
+                val clean = filterMatchForActiveLanguage(transcribed)
                 if (clean.isNotBlank()) {
                     deliverSuccess(clean, onFinished)
                 } else {
-                    val err = "Aucune parole détectée."
+                    val err = if (FrenchSpeechAndSubtitleHelper.isFrenchLanguageLabel(activeLanguage)) {
+                        "Aucune parole française détectée."
+                    } else {
+                        "Aucune parole détectée."
+                    }
                     _state.value = State.Error(err)
                     _partialText.value = ""
                     val stopCb = pendingStopCallback

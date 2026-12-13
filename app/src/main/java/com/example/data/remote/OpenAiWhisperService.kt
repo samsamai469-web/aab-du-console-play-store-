@@ -142,6 +142,10 @@ class OpenAiWhisperService(context: Context) {
             isDioulaHint ->
                 "Transcris fidèlement en dioula / jula ce que dit la personne dans cet audio. " +
                     "Renvoie UNIQUEMENT les mots prononcés, sans guillemets ni commentaire."
+            targetLangLabel == "français" ->
+                "Écoute attentivement cet enregistrement audio et transcris mot pour mot UNIQUEMENT EN FRANÇAIS ce que dit la personne (sans jamais écrire d'anglais, d'arabe, d'espagnol ni aucune autre langue). " +
+                    "Renvoie UNIQUEMENT le texte français prononcé, sans guillemets et sans commentaire. " +
+                    "S'il n'y a aucune parole humaine française audible, renvoie uniquement une chaîne vide."
             else ->
                 "Écoute attentivement cet enregistrement audio et transcris mot pour mot, fidèlement, ce que dit la personne (langue attendue : $targetLangLabel). " +
                     "Renvoie UNIQUEMENT le texte prononcé, sans guillemets, sans commentaire et sans préambule. " +
@@ -214,6 +218,8 @@ class OpenAiWhisperService(context: Context) {
                             val postProcessed = when {
                                 isMooreHint -> applyMoorePhoneticCorrections(rawText, isMooreHint = true)
                                 isDioulaHint -> applyDioulaPhoneticCorrections(rawText, isDioulaHint = true)
+                                targetLangLabel == "français" ->
+                                    com.example.util.FrenchSpeechAndSubtitleHelper.sanitizeFrenchOnlyTranscript(rawText)
                                 else -> rawText
                             }
                             Log.d(TAG, "Transcription Google ($modelId / $targetLangLabel) -> \"$postProcessed\" (raw=\"$rawText\")")
@@ -316,6 +322,13 @@ RÈGLES STRICTES :
    - Phrases courantes : N, Ne, I, Ile, A, An, Aw, U, N bɛ taa sugu la, N bɛ taa so, N bɛ taa baara la, N bɛ taa lakɔli la, N taara, N bɛ na, N bɔra so, I bɛ taa min, I bɛ mun kɛ, I bɛ min, Kɔngɔ bɛ n na, Minnɔgɔ bɛ n na, Ji di n ma, Dumuni di n ma, Wari di n ma, Wari bɛ n bolo, Wari tɛ n bolo, A sɔngɔ ye joli ye, A sɔngɔ ka gɛlɛn, Dɔgɔ bɔ a la, N y'a faamu, N m'a faamu, N y'a lɔn, N m'a lɔn, Kuma dɔɔni dɔɔni, Segi a kan, N dɛmɛ, N wele, N b'i fɛ, I tɔgɔ ye di, N tɔgɔ ye, Na yan, I sigi, N makɔnɔ.
    - Mots & Chiffres : ji (eau), wari (argent), dumuni (nourriture), so (maison), sugu (marché), dugu (village/ville), baara (travail), tɛri (ami), fa (père), ba (mère), den (enfant), cɛ (homme), muso (femme), malo (riz), sogo (viande), jɛgɛ (poisson), kelen, fila, saba, naani, duuru, wɔɔrɔ, wolonwula, seegin, kɔnɔntɔn, tan.
 6. Renvoie uniquement la transcription exacte, sans guillemets, sans traduction ni commentaire. Si aucune voix humaine n'est audible, renvoie une chaîne vide.
+            """.trimIndent()
+            targetLangLabel == "français" -> """
+Tu es un système de reconnaissance vocale (ASR) STRICTEMENT FRANÇAIS (fr-FR).
+RÈGLES ABSOLUES :
+1. Transcris UNIQUEMENT et fidèlement les paroles en français (y compris accents africains et burkinabè).
+2. N'écris JAMAIS de mots ou caractères en arabe, anglais, espagnol, chinois, cyrillique ni aucune autre langue étrangère.
+3. Renvoie uniquement la transcription française exacte sans guillemets, sans commentaire et sans préambule. S'il n'y a aucune parole humaine française audible, renvoie une chaîne vide.
             """.trimIndent()
             else -> """
 Tu es un système de reconnaissance vocale (ASR) multilingue de très haute précision (langue attendue : $targetLangLabel).
