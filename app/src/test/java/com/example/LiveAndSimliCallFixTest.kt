@@ -3,9 +3,15 @@ package com.example
 import com.example.data.remote.DirectContentInput
 import com.example.data.remote.DirectPartInput
 import com.example.data.remote.GoogleGeminiDirectClient
+import com.example.ui.components.AvatarGesture
+import com.example.ui.components.SamAvatarAnimationController
+import com.example.ui.components.buildAvatarSyncJsCall
+import com.example.ui.components.compileFrenchLipSyncSequence
+import com.example.ui.components.expandFrenchForLipSync
 import com.example.ui.components.hasNonBlackSampledPixels
 import com.example.ui.components.shouldAttachSimliVideoTrack
 import com.example.ui.components.shouldKeepVideoVisualDuringTransition
+import com.example.ui.components.shouldUseFallbackHtmlAvatar
 import com.example.util.GoogleGeminiLiveCallManager
 import com.example.util.SimliAvatarState
 import com.example.util.computeSimliReconnectDelayMs
@@ -357,5 +363,149 @@ class LiveAndSimliCallFixTest {
         val audioSection = enhanced.substringBefore("m=video ")
         assertFalse(audioSection.contains("b=AS:2500"))
         assertFalse(audioSection.contains("x-google-start-bitrate"))
+    }
+
+    @Test
+    fun shouldUseFallbackHtmlAvatar_activatesOnlyWhenSimliUnavailableWithoutLiveVideo() {
+        assertTrue(shouldUseFallbackHtmlAvatar(SimliAvatarState.KEY_MISSING, hasLiveVideo = false))
+        assertTrue(shouldUseFallbackHtmlAvatar(SimliAvatarState.ERROR, hasLiveVideo = false))
+        assertTrue(shouldUseFallbackHtmlAvatar(SimliAvatarState.LIVE, hasLiveVideo = true, forceFallbackAvatar = true))
+        assertFalse(
+            shouldKeepVideoVisualDuringTransition(
+                SimliAvatarState.LIVE,
+                hasLiveVideo = true,
+                hasValidSnapshot = true,
+                forceFallbackAvatar = true
+            )
+        )
+
+        assertFalse(shouldUseFallbackHtmlAvatar(SimliAvatarState.LIVE, hasLiveVideo = false))
+        assertFalse(shouldUseFallbackHtmlAvatar(SimliAvatarState.CONNECTING, hasLiveVideo = false))
+        assertFalse(shouldUseFallbackHtmlAvatar(SimliAvatarState.IDLE, hasLiveVideo = false))
+        assertFalse(shouldUseFallbackHtmlAvatar(SimliAvatarState.ERROR, hasLiveVideo = true))
+        assertFalse(shouldUseFallbackHtmlAvatar(SimliAvatarState.KEY_MISSING, hasLiveVideo = true))
+    }
+
+    @Test
+    fun resolveVideoCallVoiceName_usesMaleVoiceForFallbackAvatarAndFemaleSaraForSimli() {
+        assertEquals(
+            "Aoede",
+            GoogleGeminiLiveCallManager.resolveVideoCallVoiceName(
+                isVideoMode = true,
+                useMaleFallbackAvatar = false
+            )
+        )
+        assertEquals(
+            "Puck",
+            GoogleGeminiLiveCallManager.resolveVideoCallVoiceName(
+                isVideoMode = true,
+                useMaleFallbackAvatar = true
+            )
+        )
+        assertEquals(
+            "Puck",
+            GoogleGeminiLiveCallManager.resolveVideoCallVoiceName(
+                isVideoMode = false,
+                useMaleFallbackAvatar = false
+            )
+        )
+        assertEquals(
+            "Puck",
+            GoogleGeminiLiveCallManager.resolveVideoCallVoiceName(
+                isVideoMode = false,
+                useMaleFallbackAvatar = true
+            )
+        )
+    }
+
+    @Test
+    fun buildAvatarSyncJsCall_clampsLevelAndSafelyEscapesFrenchTranscript() {
+        val js = buildAvatarSyncJsCall(
+            isSpeaking = true,
+            soundLevel = 1.45f,
+            transcript = "Bonjour \"Sam\" ! C'est l'heure\ndu direct.",
+            gestureName = "GREETING_WAVE",
+            playbackProgress = 0.625f
+        )
+        assertTrue(js.startsWith("window.avatarSyncLive&&window.avatarSyncLive(true,1.0,"))
+        assertTrue(js.contains("\\\"Sam\\\""))
+        assertTrue(js.contains("\\n"))
+        assertTrue(js.endsWith(",\"GREETING_WAVE\",0.625);"))
+
+        val silentJs = buildAvatarSyncJsCall(
+            isSpeaking = false,
+            soundLevel = -0.3f,
+            transcript = "",
+            gestureName = "ATTENTIVE_LISTENING",
+            playbackProgress = 0.9f
+        )
+        assertEquals(
+            "window.avatarSyncLive&&window.avatarSyncLive(false,0.0,\"\",\"ATTENTIVE_LISTENING\",-1.0);",
+            silentJs
+        )
+    }
+
+    @Test
+    fun resolveAcousticSampleFrame_compensatesBufferLagAndHandlesZeroOrOverflowHead() {
+        // Cas normal : 4800 frames écrites, tête AudioTrack à 3200 -> 1600 frames en tampon -> retourne 3200
+        assertEquals(
+            3_200L,
+            GoogleGeminiLiveCallManager.resolveAcousticSampleFrame(
+                totalFramesWritten = 4_800L,
+                playbackHeadFrames = 3_200L,
+                maxBufferFrames = 4_800L
+            )
+        )
+        // Si tête AudioTrack vaut 0 (ex: émulateur/repli), retourne totalFramesWritten
+        assertEquals(
+            4_800L,
+            GoogleGeminiLiveCallManager.resolveAcousticSampleFrame(
+                totalFramesWritten = 4_800L,
+                playbackHeadFrames = 0L,
+                maxBufferFrames = 4_800L
+            )
+        )
+        // Plafonne le décalage maximal au taille tampon AudioTrack
+        assertEquals(
+            5_200L,
+            GoogleGeminiLiveCallManager.resolveAcousticSampleFrame(
+                totalFramesWritten = 10_000L,
+                playbackHeadFrames = 1_000L,
+                maxBufferFrames = 4_800L
+            )
+        )
+    }
+
+    @Test
+    fun nativeLipSyncEngine_expandsFrenchNumbersAndDrivesArticulationCleanly() {
+        val expanded = expandFrenchForLipSync("Rdv à 14h30 avec 25 % de remise.")
+        assertTrue(expanded.contains("quatorze heures trente"))
+        assertTrue(expanded.contains("vingt cinq pour cent"))
+
+        val compiled = compileFrenchLipSyncSequence("Bonjour papa")
+        assertTrue(compiled.segments.isNotEmpty())
+        assertTrue(compiled.totalUnits > 5f)
+        // Le 'b' initial de Bonjour doit déclencher une fermeture bilabiale (lipPress)
+        assertTrue(compiled.segments.any { it.lipPress > 0.8f })
+        // Le 'ou' / 'o' doit déclencher un arrondissement des lèvres (pucker)
+        assertTrue(compiled.segments.any { it.pucker > 0.7f })
+
+        val controller = SamAvatarAnimationController()
+        controller.updateTranscript(isSpeaking = true, transcript = "Bonjour Sam, 25 minutes")
+        var maxOpen = 0f
+        for (stepIdx in 0..20) {
+            val pose = controller.step(
+                nowMs = 1_000.0 + stepIdx * 16.0,
+                isSpeaking = true,
+                rawSoundLevel = 0.75f,
+                audioProgress = stepIdx / 20f,
+                gesture = AvatarGesture.GREETING_WAVE
+            )
+            assertFalse(pose.open.isNaN())
+            assertFalse(pose.width.isNaN())
+            assertTrue(pose.eyeLidOpen in 0.01f..1.01f)
+            if (pose.open > maxOpen) maxOpen = pose.open
+        }
+        assertTrue(maxOpen > 0.1f)
     }
 }

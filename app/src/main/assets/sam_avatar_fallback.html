@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Sam AI Avatar</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#efdcb4}
+.stage{position:relative;width:100%;height:100%;overflow:hidden;background:#efdcb4}
+svg{display:block;width:100%;height:100%;overflow:hidden}
+</style>
+</head>
+<body>
+<div class="stage">
+<svg viewBox="0 0 400 500" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Sam AI">
+<defs>
+<clipPath id="stageClip"><rect x="0" y="0" width="400" height="500"/></clipPath>
+<clipPath id="shirt"><path d="M58 374 L106 328 Q138 308 168 300 Q200 316 232 300 Q262 308 294 328 L342 374 L322 420 L302 404 L306 500 L94 500 L98 404 L78 420Z"/></clipPath>
+<clipPath id="faceClip"><path d="M132 176 C132 123 158 99 200 99 C242 99 268 123 268 176 C268 225 245 268 200 278 C155 268 132 225 132 176Z"/></clipPath>
+<clipPath id="hairClip"><path d="M128 176 Q118 89 200 87 Q282 89 272 176 Q266 138 238 126 Q200 119 162 126 Q134 138 128 176Z"/></clipPath>
+<clipPath id="ceL"><path d="M155 177 Q172 164 189 177 Q172 188 155 177Z"/></clipPath>
+<clipPath id="ceR"><path d="M211 177 Q228 164 245 177 Q228 188 211 177Z"/></clipPath>
+<clipPath id="mouthClip"><path id="mouthClipShape" d="M180 246 Q200 245.5 220 246 Q200 246.5 180 246Z"/></clipPath>
+
+<radialGradient id="face" cx=".44" cy=".34" r=".78">
+  <stop offset="0" stop-color="#a56f49"/>
+  <stop offset=".42" stop-color="#855332"/>
+  <stop offset=".78" stop-color="#663c22"/>
+  <stop offset="1" stop-color="#4b2915"/>
+</radialGradient>
+<radialGradient id="foreheadGlow" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#e5af79" stop-opacity=".22"/>
+  <stop offset="1" stop-color="#e5af79" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="cheekGlow" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#d99a64" stop-opacity=".22"/>
+  <stop offset="1" stop-color="#d99a64" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="socketShade" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#1d0e06" stop-opacity=".28"/>
+  <stop offset="1" stop-color="#1d0e06" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="jawSideShade" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#1b0c05" stop-opacity=".34"/>
+  <stop offset="1" stop-color="#1b0c05" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="beardShade" cx=".5" cy=".85" r=".52">
+  <stop offset=".4" stop-color="#1e0e06" stop-opacity="0"/>
+  <stop offset=".85" stop-color="#1a0c05" stop-opacity=".16"/>
+  <stop offset="1" stop-color="#140803" stop-opacity=".28"/>
+</radialGradient>
+<radialGradient id="chinDropShadow" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#190b04" stop-opacity=".46"/>
+  <stop offset="1" stop-color="#190b04" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="noseTipGlow" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#e8b282" stop-opacity=".38"/>
+  <stop offset="1" stop-color="#e8b282" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="noseShadowSoft" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#1e0e06" stop-opacity=".28"/>
+  <stop offset="1" stop-color="#1e0e06" stop-opacity="0"/>
+</radialGradient>
+<linearGradient id="skE" x1="0" x2="1"><stop offset="0" stop-color="#7a4c2d"/><stop offset="1" stop-color="#4e2c18"/></linearGradient>
+<linearGradient id="skA" x1="0" x2="1"><stop offset="0" stop-color="#5b361f"/><stop offset=".5" stop-color="#7c4d2d"/><stop offset="1" stop-color="#54311b"/></linearGradient>
+<radialGradient id="hairGrad" cx=".45" cy=".28" r=".76">
+  <stop offset="0" stop-color="#2c2723"/>
+  <stop offset=".55" stop-color="#171411"/>
+  <stop offset="1" stop-color="#080706"/>
+</radialGradient>
+<radialGradient id="hairSheen" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#ffffff" stop-opacity=".11"/>
+  <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+</radialGradient>
+<radialGradient id="scleraGrad" cx=".5" cy=".42" r=".62">
+  <stop offset="0" stop-color="#f6efe8"/>
+  <stop offset=".72" stop-color="#eae0d4"/>
+  <stop offset="1" stop-color="#cbb8a6"/>
+</radialGradient>
+<radialGradient id="iris" cx=".5" cy=".5" r=".5">
+  <stop offset="0" stop-color="#040201"/>
+  <stop offset=".32" stop-color="#040201"/>
+  <stop offset=".37" stop-color="#6c4121"/>
+  <stop offset=".68" stop-color="#3a1c0b"/>
+  <stop offset=".9" stop-color="#1b0b04"/>
+  <stop offset="1" stop-color="#0b0401"/>
+</radialGradient>
+<linearGradient id="lidGrad" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#6f4326"/>
+  <stop offset=".75" stop-color="#5a341c"/>
+  <stop offset="1" stop-color="#3c2010"/>
+</linearGradient>
+<linearGradient id="neck" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#281409"/>
+  <stop offset=".32" stop-color="#5e3921"/>
+  <stop offset="1" stop-color="#6b4225"/>
+</linearGradient>
+<linearGradient id="oralCav" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#160404"/>
+  <stop offset=".55" stop-color="#2c0b0a"/>
+  <stop offset="1" stop-color="#1a0505"/>
+</linearGradient>
+<linearGradient id="teethGrad" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#c9bfb4"/>
+  <stop offset=".28" stop-color="#f3eee6"/>
+  <stop offset="1" stop-color="#e7e0d6"/>
+</linearGradient>
+<linearGradient id="tongueGrad" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#944248"/>
+  <stop offset=".45" stop-color="#bc6268"/>
+  <stop offset="1" stop-color="#9a484e"/>
+</linearGradient>
+<linearGradient id="upperLipGrad" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#532a22"/>
+  <stop offset=".7" stop-color="#65352c"/>
+  <stop offset="1" stop-color="#48211b"/>
+</linearGradient>
+<linearGradient id="lowerLipGrad" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#81473d"/>
+  <stop offset=".45" stop-color="#99594e"/>
+  <stop offset="1" stop-color="#6b372e"/>
+</linearGradient>
+<linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3e4be"/><stop offset="1" stop-color="#e3cb9a"/></linearGradient>
+<linearGradient id="door" x1="0" x2="1"><stop offset="0" stop-color="#3d4045"/><stop offset="1" stop-color="#5a5e65"/></linearGradient>
+<linearGradient id="leafA" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#64b04a"/><stop offset="1" stop-color="#3a7a2c"/></linearGradient>
+<linearGradient id="leafB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#86d25c"/><stop offset="1" stop-color="#58a63d"/></linearGradient>
+<linearGradient id="shade" x1="0" x2="1"><stop offset="0" stop-color="#000" stop-opacity=".46"/><stop offset=".28" stop-color="#000" stop-opacity="0"/><stop offset=".72" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".46"/></linearGradient>
+<radialGradient id="vig" cx=".5" cy=".45" r=".75"><stop offset=".58" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".22"/></radialGradient>
+</defs>
+
+<g clip-path="url(#stageClip)">
+<!-- Arrière-plan exact du modèle (sans filtres blur FBO externes) -->
+<rect width="400" height="500" fill="url(#wall)"/>
+<rect x="0" y="440" width="400" height="60" fill="#3b3d40"/>
+<rect x="0" y="440" width="400" height="3" fill="#2a2c2e"/>
+<rect x="352" width="48" height="500" fill="url(#door)"/>
+<rect x="352" width="3" height="500" fill="#2a2c2e"/>
+<rect x="384" y="150" width="6" height="40" rx="3" fill="#c9a24a"/>
+<g opacity=".92">
+  <g transform="rotate(-30 40 110)"><ellipse cx="40" cy="110" rx="46" ry="22" fill="url(#leafA)"/><path d="M-2 110 L82 110" stroke="#1f4d14" stroke-width="1.6" opacity=".32"/></g>
+  <g transform="rotate(20 70 190)"><ellipse cx="70" cy="190" rx="50" ry="22" fill="url(#leafA)"/><path d="M24 190 L116 190" stroke="#1f4d14" stroke-width="1.6" opacity=".32"/></g>
+  <g transform="rotate(-15 30 270)"><ellipse cx="30" cy="270" rx="46" ry="21" fill="url(#leafA)"/><path d="M-12 270 L72 270" stroke="#1f4d14" stroke-width="1.6" opacity=".32"/></g>
+  <g transform="rotate(25 80 350)"><ellipse cx="80" cy="350" rx="48" ry="21" fill="url(#leafA)"/><path d="M36 350 L124 350" stroke="#1f4d14" stroke-width="1.6" opacity=".32"/></g>
+  <g transform="rotate(30 90 70)"><ellipse cx="90" cy="70" rx="40" ry="18" fill="url(#leafB)"/><path d="M54 70 L126 70" stroke="#1f4d14" stroke-width="1.6" opacity=".32"/></g>
+  <g transform="rotate(-40 20 190)"><ellipse cx="20" cy="190" rx="38" ry="17" fill="url(#leafB)"/><path d="M-14 190 L54 190" stroke="#1f4d14" stroke-width="1.6" opacity=".32"/></g>
+  <g transform="rotate(-25 60 300)"><ellipse cx="60" cy="300" rx="40" ry="18" fill="url(#leafB)"/><path d="M24 300 L96 300" stroke="#1f4d14" stroke-width="1.6" opacity=".32"/></g>
+</g>
+
+<!-- Buste, cou et chemise strictement contenus en dessous des épaules (y=298..500) -->
+<g id="body">
+  <path d="M170 236 Q177 270 165 293 Q138 305 106 327 L294 327 Q262 305 235 293 Q223 270 230 236Z" fill="url(#neck)"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M167 248 Q181 280 195 304" stroke="#1e0e06" stroke-width="3.5" opacity=".24"/>
+    <path d="M233 248 Q219 280 205 304" stroke="#1e0e06" stroke-width="3.5" opacity=".24"/>
+    <path d="M178 303 Q158 306 138 316" stroke="#d9a06a" stroke-width="2.2" opacity=".24"/>
+    <path d="M222 303 Q242 306 262 316" stroke="#d9a06a" stroke-width="2.2" opacity=".24"/>
+  </g>
+  <rect x="74" y="396" width="26" height="104" rx="13" fill="url(#skA)"/>
+  <rect x="300" y="396" width="26" height="104" rx="13" fill="url(#skA)"/>
+  <g clip-path="url(#shirt)">
+    <rect x="40" y="294" width="320" height="206" fill="#14110f"/>
+    <g fill="#f4f1ec" id="stripes"></g>
+    <rect x="40" y="294" width="320" height="206" fill="url(#shade)"/>
+    <ellipse cx="200" cy="306" rx="52" ry="12" fill="url(#chinDropShadow)"/>
+  </g>
+  <path d="M192 309 L200 342 L208 309Z" fill="#4e2e18"/>
+  <path d="M168 300 Q200 316 232 300" fill="none" stroke="#14110f" stroke-width="9" stroke-linecap="round"/>
+  <path d="M168 300 Q200 316 232 300" fill="none" stroke="#f4f1ec" stroke-width="2.1"/>
+  <path d="M170 305 Q200 321 230 305" fill="none" stroke="#f4f1ec" stroke-width="1.5" stroke-dasharray="3 3"/>
+  <g fill="none" stroke="#f4f1ec" stroke-width="1.9">
+    <path d="M200 342 V372"/>
+    <path d="M200 372 l22 22 -22 22 -22 -22z"/>
+    <path d="M200 380 l14 14 -14 14 -14 -14z"/>
+    <path d="M262 400 h40"/>
+  </g>
+</g>
+
+<!-- Tête haute précision -->
+<g id="head">
+  <ellipse cx="200" cy="281" rx="44" ry="10" fill="url(#chinDropShadow)"/>
+
+  <!-- Oreilles réalistes -->
+  <ellipse cx="131.5" cy="192" rx="10.5" ry="20.5" fill="url(#skE)"/>
+  <path d="M129.5 178 Q123 192 130.5 206" fill="none" stroke="#2a1509" stroke-width="2" opacity=".62"/>
+  <path d="M132.5 184 Q128 192 132 199" fill="none" stroke="#9e6943" stroke-width="1.2" opacity=".32"/>
+  <ellipse cx="268.5" cy="192" rx="10.5" ry="20.5" fill="url(#skE)"/>
+  <path d="M270.5 178 Q277 192 269.5 206" fill="none" stroke="#2a1509" stroke-width="2" opacity=".62"/>
+  <path d="M267.5 184 Q272 192 268 199" fill="none" stroke="#9e6943" stroke-width="1.2" opacity=".32"/>
+
+  <!-- Volume crânien arrière de la coupe propre -->
+  <ellipse cx="200" cy="148" rx="70.5" ry="64.5" fill="#0d0b0a"/>
+
+  <!-- Visage principal + ombrage volumétrique + ombre barbe/mâchoire soignée -->
+  <path d="M132 176 C132 123 158 99 200 99 C242 99 268 123 268 176 C268 225 245 268 200 278 C155 268 132 225 132 176Z" fill="url(#face)"/>
+  <path d="M132 176 C132 123 158 99 200 99 C242 99 268 123 268 176 C268 225 245 268 200 278 C155 268 132 225 132 176Z" fill="url(#beardShade)"/>
+
+  <g clip-path="url(#faceClip)">
+    <ellipse cx="139" cy="220" rx="18" ry="46" fill="url(#jawSideShade)"/>
+    <ellipse cx="261" cy="220" rx="18" ry="46" fill="url(#jawSideShade)"/>
+    <ellipse cx="138" cy="148" rx="13" ry="30" fill="url(#jawSideShade)"/>
+    <ellipse cx="262" cy="148" rx="13" ry="30" fill="url(#jawSideShade)"/>
+    <ellipse cx="198" cy="130" rx="38" ry="15" fill="url(#foreheadGlow)"/>
+    <ellipse cx="161" cy="204" rx="20" ry="13" fill="url(#cheekGlow)"/>
+    <ellipse cx="239" cy="204" rx="20" ry="13" fill="url(#cheekGlow)"/>
+    <ellipse cx="172" cy="177" rx="22" ry="14" fill="url(#socketShade)"/>
+    <ellipse cx="228" cy="177" rx="22" ry="14" fill="url(#socketShade)"/>
+    <path d="M180 218 Q172 232 170 246" fill="none" stroke="#2c160a" stroke-width="1.8" opacity=".14"/>
+    <path d="M220 218 Q228 232 230 246" fill="none" stroke="#2c160a" stroke-width="1.8" opacity=".14"/>
+  </g>
+
+  <!-- Cheveux dégradés propres et sculptés (zéro point parasite) -->
+  <path d="M128 176 Q118 89 200 87 Q282 89 272 176 Q266 138 238 126 Q200 119 162 126 Q134 138 128 176Z" fill="url(#hairGrad)"/>
+  <g clip-path="url(#hairClip)">
+    <ellipse cx="195" cy="99" rx="52" ry="14" fill="url(#hairSheen)"/>
+    <g fill="none" stroke="#2e2924" stroke-width="1.6" stroke-linecap="round" opacity=".32">
+      <path d="M150 112 Q164 103 180 110 Q196 101 214 109 Q232 102 248 113"/>
+      <path d="M140 124 Q158 114 176 121 Q198 112 220 120 Q242 114 258 125"/>
+      <path d="M164 98 Q182 91 200 97 Q218 91 236 99"/>
+    </g>
+    <path d="M132 162 Q138 134 162 126 Q200 119 238 126 Q262 134 268 162" fill="none" stroke="#472816" stroke-width="2.2" opacity=".42"/>
+  </g>
+
+  <!-- Sourcils expressifs et naturels -->
+  <g id="brows">
+    <path d="M153 157 Q171 146 189 152 L188 156.2 Q171 151.5 156 160.5Z" fill="#0d0a08"/>
+    <path d="M155 156.5 Q171 148 187 153" fill="none" stroke="#2d241e" stroke-width="1.4" opacity=".55"/>
+    <path d="M211 152 Q229 146 247 157 L244 160.5 Q229 151.5 212 156.2Z" fill="#0d0a08"/>
+    <path d="M213 153 Q229 148 245 156.5" fill="none" stroke="#2d241e" stroke-width="1.4" opacity=".55"/>
+  </g>
+
+  <!-- Yeux ultra-réalistes avec paupières supérieures indépendantes -->
+  <g id="eyes">
+    <g>
+      <path d="M155 177 Q172 164 189 177 Q172 188 155 177Z" fill="url(#scleraGrad)"/>
+      <g clip-path="url(#ceL)">
+        <ellipse cx="187" cy="177.2" rx="3.2" ry="2.2" fill="#b47166" opacity=".55"/>
+        <circle id="pl" cx="172" cy="176" r="7.5" fill="url(#iris)"/>
+        <circle id="hl" cx="174.4" cy="173.4" r="2.1" fill="#fff" opacity=".95"/>
+        <circle id="hl2" cx="169.8" cy="178.4" r="0.9" fill="#fff" opacity=".45"/>
+        <path d="M153 177 Q172 164 191 177 Q172 171 153 177Z" fill="#2a150b" opacity=".40"/>
+        <path id="lidL" d="M153 160 H191 V162 Q172 165 153 162Z" fill="url(#lidGrad)"/>
+      </g>
+    </g>
+    <g>
+      <path d="M211 177 Q228 164 245 177 Q228 188 211 177Z" fill="url(#scleraGrad)"/>
+      <g clip-path="url(#ceR)">
+        <ellipse cx="213" cy="177.2" rx="3.2" ry="2.2" fill="#b47166" opacity=".55"/>
+        <circle id="pr" cx="228" cy="176" r="7.5" fill="url(#iris)"/>
+        <circle id="hr" cx="230.4" cy="173.4" r="2.1" fill="#fff" opacity=".95"/>
+        <circle id="hr2" cx="225.8" cy="178.4" r="0.9" fill="#fff" opacity=".45"/>
+        <path d="M209 177 Q228 164 247 177 Q228 171 209 177Z" fill="#2a150b" opacity=".40"/>
+        <path id="lidR" d="M209 160 H247 V162 Q228 165 209 162Z" fill="url(#lidGrad)"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Cils, plis palpébraux et lignes naturelles sous les yeux -->
+  <g fill="none" stroke-linecap="round">
+    <path id="lashL" d="M154 177 Q172 163 190 177" stroke="#0b0705" stroke-width="2.6"/>
+    <path id="lashR" d="M210 177 Q228 163 246 177" stroke="#0b0705" stroke-width="2.6"/>
+    <path d="M158 167.5 Q172 157 187 167" stroke="#2c160a" stroke-width="1.35" opacity=".52"/>
+    <path d="M213 167 Q228 157 242 167.5" stroke="#2c160a" stroke-width="1.35" opacity=".52"/>
+    <path d="M158 181.5 Q172 189.5 186 181.5" stroke="#2c160a" stroke-width="1.15" opacity=".42"/>
+    <path d="M214 181.5 Q228 189.5 242 181.5" stroke="#2c160a" stroke-width="1.15" opacity=".42"/>
+    <path d="M195.2 221 Q196.2 230 194.8 237 M204.8 221 Q203.8 230 205.2 237" stroke="#2c160a" stroke-width="1.1" opacity=".25"/>
+  </g>
+
+  <!-- Nez sculpté sans flou FBO -->
+  <ellipse cx="189.5" cy="189" rx="5" ry="23" fill="url(#noseShadowSoft)"/>
+  <ellipse cx="210.5" cy="189" rx="5" ry="23" fill="url(#noseShadowSoft)" opacity=".75"/>
+  <path d="M199.5 178 L199.2 204" stroke="#e5ad7c" stroke-width="2.6" stroke-linecap="round" opacity=".22"/>
+  <ellipse cx="200" cy="204.5" rx="7.5" ry="5.5" fill="url(#noseTipGlow)"/>
+  <ellipse cx="186" cy="211" rx="6.5" ry="6.5" fill="url(#noseShadowSoft)"/>
+  <ellipse cx="214" cy="211" rx="6.5" ry="6.5" fill="url(#noseShadowSoft)"/>
+  <ellipse cx="200" cy="218" rx="14" ry="4" fill="url(#noseShadowSoft)"/>
+  <ellipse id="chinShadow" cx="200" cy="263" rx="16" ry="5" fill="url(#noseShadowSoft)"/>
+  <ellipse id="chinLight" cx="200" cy="269" rx="11" ry="5" fill="url(#cheekGlow)"/>
+  <path d="M185.5 213.5 Q187 207 192 209" fill="none" stroke="#2a1409" stroke-width="1.2" opacity=".38" stroke-linecap="round"/>
+  <path d="M214.5 213.5 Q213 207 208 209" fill="none" stroke="#2a1409" stroke-width="1.2" opacity=".38" stroke-linecap="round"/>
+  <ellipse cx="193.5" cy="214.6" rx="3.4" ry="1.9" fill="#1d0b05" opacity=".9"/>
+  <ellipse cx="206.5" cy="214.6" rx="3.4" ry="1.9" fill="#1d0b05" opacity=".9"/>
+
+  <!-- Bouche ultra-réaliste : lèvre sup/inf bicolores, cavité orale + dents + langue strictement clippées -->
+  <path id="upperLip" d="" fill="url(#upperLipGrad)"/>
+  <path id="lowerLip" d="" fill="url(#lowerLipGrad)"/>
+  <path id="lipShine" d="" fill="#d89d8e" opacity=".32"/>
+  <path id="mouth" d="" fill="url(#oralCav)"/>
+  <g clip-path="url(#mouthClip)">
+    <ellipse id="tongue" cx="200" cy="256" rx="10" ry="0" fill="url(#tongueGrad)"/>
+    <path id="tongueFurrow" d="" stroke="#7b3238" stroke-width="1.2" opacity="0" fill="none" stroke-linecap="round"/>
+    <rect id="teethTop" x="184" y="244" width="32" height="0" rx="2.5" fill="url(#teethGrad)"/>
+    <rect id="teethBot" x="187" y="254" width="26" height="0" rx="2.0" fill="#e2dbd0" opacity=".82"/>
+  </g>
+  <path id="lips" d="" fill="none" stroke="#3c1712" stroke-width="1.45" stroke-linejoin="round" stroke-linecap="round"/>
+  <path id="lipSeam" d="" fill="none" stroke="#2f110c" stroke-width="1.35" stroke-linecap="round" opacity=".65"/>
+</g>
+<rect width="400" height="500" fill="url(#vig)" pointer-events="none"/>
+</g>
+</svg>
+</div>
+<script>
+(function(){
+var NS="http://www.w3.org/2000/svg",st=document.getElementById("stripes");
+var xs=[[62,10],[84,5],[100,8],[124,4],[140,9],[168,5],[236,5],[252,9],[276,4],[292,8],[312,5],[330,10]];
+xs.forEach(function(a){var r=document.createElementNS(NS,"rect");r.setAttribute("x",a[0]);r.setAttribute("y",294);r.setAttribute("width",a[1]);r.setAttribute("height",206);st.appendChild(r)});
+[[188,3],[206,3]].forEach(function(a){var r=document.createElementNS(NS,"rect");r.setAttribute("x",a[0]);r.setAttribute("y",420);r.setAttribute("width",a[1]);r.setAttribute("height",80);st.appendChild(r)});
+
+var head=document.getElementById("head"),body=document.getElementById("body"),mouth=document.getElementById("mouth"),
+mouthClipShape=document.getElementById("mouthClipShape"),
+lips=document.getElementById("lips"),lipSeam=document.getElementById("lipSeam"),
+upperLip=document.getElementById("upperLip"),lowerLip=document.getElementById("lowerLip"),lipShine=document.getElementById("lipShine"),
+hl=document.getElementById("hl"),hr=document.getElementById("hr"),hl2=document.getElementById("hl2"),hr2=document.getElementById("hr2"),
+teethTop=document.getElementById("teethTop"),teethBot=document.getElementById("teethBot"),
+tongue=document.getElementById("tongue"),tongueFurrow=document.getElementById("tongueFurrow"),
+brows=document.getElementById("brows"),
+lidL=document.getElementById("lidL"),lidR=document.getElementById("lidR"),
+lashL=document.getElementById("lashL"),lashR=document.getElementById("lashR"),
+pl=document.getElementById("pl"),pr=document.getElementById("pr"),
+chinShadow=document.getElementById("chinShadow"),chinLight=document.getElementById("chinLight");
+
+var speaking=false,liveLevel=0,smoothLevel=0,audioProgress=-1;
+var open=0,wid=1,pucker=0,lipPress=0,bite=0,tongueLift=0,smile=0,eyeLid=1;
+var blinkActive=false,blinkPhase=0,blinkAt=2400,gx=0,gy=0,gtx=0,gty=0,gAt=0;
+var seq=[],D=1,idx=0,curU=0,ups=14.4,lastTranscript="",last=0,nodPhase=0,napFactor=0;
+var currentGesture="ATTENTIVE_LISTENING",dormant=false,rafId=0;
+
+// Phonème -> [openness, width, duration, pucker, lipPress, bite, tongueLift]
+var V={
+  a:[.96,1.06,1.45,0.05,0,0,0],
+  "à":[.96,1.06,1.45,0.05,0,0,0],
+  "â":[.98,1.02,1.50,0.08,0,0,0],
+  e:[.40,1.02,1.05,0.12,0,0,0],
+  "é":[.54,1.24,1.35,0,0,0,0],
+  "è":[.62,1.20,1.38,0,0,0,0],
+  "ê":[.64,1.18,1.40,0,0,0,0],
+  "ë":[.58,1.20,1.35,0,0,0,0],
+  i:[.34,1.30,1.25,0,0,0,0.15],
+  "î":[.34,1.30,1.25,0,0,0,0.15],
+  "ï":[.34,1.30,1.25,0,0,0,0.15],
+  y:[.36,1.28,1.25,0,0,0,0.15],
+  o:[.72,.64,1.45,0.72,0,0,0],
+  "ô":[.68,.60,1.45,0.78,0,0,0],
+  u:[.40,.54,1.32,0.88,0,0,0],
+  "ù":[.40,.54,1.32,0.88,0,0,0],
+  "û":[.40,.54,1.32,0.88,0,0,0],
+  "œ":[.54,.78,1.35,0.52,0,0,0]
+};
+var VOW=/[aeiouyàâéèêëîïôùûœ]/;
+function isL(c){return !!c&&/[a-zàâäçéèêëîïôöùûüœ]/.test(c)}
+
+var U0=["zéro","un","deux","trois","quatre","cinq","six","sept","huit","neuf","dix","onze","douze","treize","quatorze","quinze","seize","dix sept","dix huit","dix neuf"];
+var TENS=["","","vingt","trente","quarante","cinquante","soixante","soixante","quatre vingt","quatre vingt"];
+function frSub100(n){
+  if(n<20)return U0[n];
+  var t=Math.floor(n/10),u=n%10;
+  if(t===7||t===9)return TENS[t]+(u===1&&t===7?" et onze":" "+U0[10+u]);
+  if(u===0)return TENS[t]+(t===8?"s":"");
+  if(u===1&&t!==8)return TENS[t]+" et un";
+  return TENS[t]+" "+U0[u];
+}
+function frSub1000(n){
+  if(n<100)return frSub100(n);
+  var h=Math.floor(n/100),r=n%100;
+  var head=h===1?"cent":U0[h]+" cent";
+  return r===0?head:head+" "+frSub100(r);
+}
+function intToFrenchWords(num){
+  if(isNaN(num)||num<0)return "";
+  if(num<1000)return frSub1000(num);
+  if(num<1000000){
+    var k=Math.floor(num/1000),r=num%1000;
+    var kh=k===1?"mille":frSub1000(k)+" mille";
+    return r===0?kh:kh+" "+frSub1000(r);
+  }
+  return String(num).split("").map(function(d){return U0[+d]||""}).join(" ");
+}
+function expandFrenchForLipSync(text){
+  return (text||"")
+    .replace(/(\d{1,2})\s*[hH]\s*(\d{2})/g,function(_,h,m){
+      var hw=intToFrenchWords(parseInt(h,10));
+      var mv=parseInt(m,10);
+      return hw+" heures "+(mv>0?intToFrenchWords(mv):"");
+    })
+    .replace(/(\d+)\s*%/g,function(_,n){return intToFrenchWords(parseInt(n,10))+" pour cent";})
+    .replace(/(\d+)\s*€/g,function(_,n){return intToFrenchWords(parseInt(n,10))+" euros";})
+    .replace(/(\d+)[,.](\d+)/g,function(_,a,b){return intToFrenchWords(parseInt(a,10))+" virgule "+intToFrenchWords(parseInt(b,10));})
+    .replace(/\b\d+\b/g,function(m){return intToFrenchWords(parseInt(m,10));});
+}
+
+function compileSequence(text){
+  var t=expandFrenchForLipSync(text).toLowerCase(),n=t.length,u=0,out=[];
+  function add(o,w,d,pk,lp,bt,tg){
+    out.push({o:o,w:w,u0:u,d:d,pk:pk||0,lp:lp||0,bt:bt||0,tg:tg||0});
+    u+=d;
+  }
+  function addP(d,sp){
+    out.push({o:.015,w:1,u0:u,d:d,p:1,sp:!!sp,pk:0,lp:0,bt:0,tg:0});
+    u+=d;
+  }
+  for(var i=0;i<n;i++){
+    var c=t[i],nx=t[i+1],nx2=t[i+2],nx3=t[i+3];
+    if(/\s|-|'|\u2019/.test(c)){addP(.24,true);continue}
+    if(/[.!?…]/.test(c)){addP(2.4,false);continue}
+    if(/[,;:]/.test(c)){addP(1.35,false);continue}
+    if(!isL(c))continue;
+
+    if(c==="e"&&nx==="a"&&nx2==="u"){add(.68,.58,1.40,.78,0,0,0);i+=2;continue}
+    if(c==="o"&&nx==="i"&&nx2==="n"){add(.38,.56,.75,.72,0,0,0);add(.46,1.16,1.15,0,0,0,0);i+=2;continue}
+    if(c==="i"&&nx==="e"&&nx2==="n"&&!(isL(nx3)&&VOW.test(nx3))){add(.32,1.24,.68,0,0,0,.1);add(.48,1.18,1.15,0,0,0,0);i+=2;continue}
+    if((c==="a"||c==="e")&&nx==="i"&&(nx2==="n"||nx2==="m")&&!(isL(nx3)&&VOW.test(nx3))){add(.48,1.18,1.35,0,0,0,0);i+=2;continue}
+    if(c==="e"&&nx==="u"&&nx2==="r"){add(.52,.78,1.28,.45,0,0,.25);i+=1;continue}
+    if(c==="t"&&nx==="i"&&nx2==="o"&&nx3==="n"){add(.24,1.08,.55,0,0,0,.35);add(.32,1.22,.52,0,0,0,0);add(.62,.54,1.35,.80,0,0,0);i+=3;continue}
+    if(c==="i"&&nx==="l"&&nx2==="l"){add(.34,1.28,.90,0,0,0,.25);i+=2;continue}
+
+    if((c==="a"&&nx==="u")){add(.68,.58,1.40,.78,0,0,0);i+=1;continue}
+    if(c==="o"&&nx==="u"){add(.44,.50,1.38,.90,0,0,0);i+=1;continue}
+    if(c==="o"&&nx==="i"){add(.46,.56,.70,.75,0,0,0);add(.94,1.06,1.08,.05,0,0,0);i+=1;continue}
+    if(c==="u"&&nx==="i"){add(.38,.54,.64,.82,0,0,0);add(.34,1.28,1.05,0,0,0,.15);i+=1;continue}
+    if((c==="a"||c==="e")&&nx==="i"){add(.56,1.22,1.32,0,0,0,0);i+=1;continue}
+    if((c==="e"||c==="œ")&&nx==="u"){add(.48,.74,1.28,.55,0,0,0);i+=1;continue}
+    if(c==="c"&&nx==="h"){add(.24,.64,.78,.68,0,0,0);i+=1;continue}
+    if(c==="p"&&nx==="h"){add(.16,1.06,.72,0,0,.95,0);i+=1;continue}
+    if(c==="t"&&nx==="h"){add(.26,1.08,.58,0,0,0,.78);i+=1;continue}
+    if(c==="q"&&nx==="u"){add(.22,.98,.52,0,0,0,.12);i+=1;continue}
+    if(c==="g"&&nx==="u"&&(nx2==="e"||nx2==="i"||nx2==="y")){add(.26,1.04,.55,0,0,0,.15);i+=1;continue}
+    if(c==="g"&&nx==="n"){add(.24,1.14,.74,0,0,0,.55);i+=1;continue}
+
+    if("aeiouy".indexOf(c)>=0&&(nx==="n"||nx==="m")&&!(isL(nx2)&&VOW.test(nx2))&&nx2!=="n"&&nx2!=="m"){
+      if(c==="o"){add(.62,.54,1.42,.80,0,0,0);}
+      else if(c==="a"||c==="e"){add(.78,.84,1.42,.36,0,0,0);}
+      else{add(.46,1.20,1.35,0,0,0,0);}
+      i+=1;continue;
+    }
+
+    var endW=!isL(nx);
+    if(c==="e"&&nx==="r"&&endW){add(.54,1.22,1.32,0,0,0,0);i+=1;continue}
+    if(c==="e"&&nx==="z"&&endW){add(.54,1.22,1.32,0,0,0,0);i+=1;continue}
+    if(c==="e"&&nx==="s"&&endW){add(.14,1.02,.20,0,0,0,0);i+=1;continue}
+    if(endW&&i>0&&"stxdzpg".indexOf(c)>=0){add(.04,1.0,.10,0,0,0,0);continue}
+    if(c==="e"&&endW){
+      var k=i;while(k>0&&isL(t[k-1]))k--;
+      if(i-k+1>2)add(.16,1.02,.22,0,0,0,0);
+      else add(.40,1.08,.72,.12,0,0,0);
+      continue;
+    }
+    if(c==="h")continue;
+    if(V[c]){var vd=V[c];add(vd[0],vd[1],vd[2],vd[3],vd[4],vd[5],vd[6]);continue}
+    if("bpm".indexOf(c)>=0){add(0,.96,.62,0,.98,0,0);continue}
+    if("fv".indexOf(c)>=0){add(.16,1.06,.70,0,0,.95,0);continue}
+    if("tdln".indexOf(c)>=0){add(.24,1.08,.56,0,0,0,.78);continue}
+    if("szç".indexOf(c)>=0||(c==="c"&&(nx==="e"||nx==="i"||nx==="y"))){add(.18,1.16,.62,0,0,0,.35);continue}
+    if("j".indexOf(c)>=0||(c==="g"&&(nx==="e"||nx==="i"||nx==="y"))){add(.24,.68,.68,.62,0,0,.2);continue}
+    if(c==="r"){add(.32,.96,.58,.15,0,0,.42);continue}
+    add(.26,1.06,.56,0,0,0,.18);
+  }
+  return {seq:out,D:Math.max(u,1)};
+}
+
+function updateTranscript(text){
+  var clean=(text||"").trim();
+  if(clean===lastTranscript)return;
+  if(!clean){lastTranscript="";seq=[];D=1;idx=0;curU=0;return;}
+  var normNew=clean.toLowerCase(),normOld=lastTranscript.toLowerCase();
+  var isExtension=normOld.length>0&&normNew.indexOf(normOld)===0;
+  var compiled=compileSequence(clean);
+  seq=compiled.seq;D=compiled.D;lastTranscript=clean;
+  if(!isExtension){idx=0;curU=0;}
+  else{if(idx>=seq.length)idx=Math.max(0,seq.length-1);if(curU>D)curU=Math.max(0,D-1);}
+}
+
+function segAt(u){
+  if(!seq.length)return null;
+  var clamped=Math.min(u,D-0.01);
+  while(idx<seq.length-1&&seq[idx+1].u0<=clamped)idx++;
+  while(idx>0&&seq[idx].u0>clamped)idx--;
+  return seq[idx];
+}
+
+function expLerp(current,target,speed,dt){
+  return current+(target-current)*(1-Math.exp(-speed*dt));
+}
+
+function renderMouth(o,wScale,pk,lp,bt,tg,sm){
+  var w=(19.2*wScale-pk*4.8+o*3.2+sm*2.3)*(1-lp*0.04);
+  var cx=200,cy=246.2-sm*1.3+bt*0.6;
+  var effOpen=Math.max(0,o*(1-lp*0.95)*(1-bt*0.58));
+  var topLift=effOpen*2.4;
+  var botDrop=effOpen*21.0+sm*1.4;
+  var innerTop=cy-0.6-topLift+bt*1.8;
+  var innerBot=cy+0.6+botDrop;
+
+  var cupY=cy-6.4-topLift*0.75-pk*1.4;
+  var cupDip=cy-4.6-topLift*0.75-pk*1.1;
+  var lowOuterY=cy+8.0+botDrop+pk*2.1+sm*2.0-bt*1.8;
+
+  var xL=cx-w,xR=cx+w;
+  var upD="M"+(xL-1.5)+" "+cy+" Q"+(cx-w*0.55)+" "+(cupY-0.8)+" "+(cx-4.2)+" "+cupY+" Q"+cx+" "+cupDip+" "+(cx+4.2)+" "+cupY+" Q"+(cx+w*0.55)+" "+(cupY-0.8)+" "+(xR+1.5)+" "+cy+" Q"+cx+" "+(innerTop+0.4)+" "+(xL-1.5)+" "+cy+"Z";
+  var lowD="M"+(xL-1.5)+" "+cy+" Q"+cx+" "+(innerBot-0.4)+" "+(xR+1.5)+" "+cy+" Q"+(cx+w*0.58)+" "+(lowOuterY-1.0)+" "+cx+" "+lowOuterY+" Q"+(cx-w*0.58)+" "+(lowOuterY-1.0)+" "+(xL-1.5)+" "+cy+"Z";
+  var mD="M"+xL+" "+cy+" Q"+cx+" "+innerTop+" "+xR+" "+cy+" Q"+cx+" "+innerBot+" "+xL+" "+cy+"Z";
+  var seamD="M"+(xL+1.2)+" "+cy+" Q"+cx+" "+(cy+0.4-sm*0.6)+" "+(xR-1.2)+" "+cy;
+
+  upperLip.setAttribute("d",upD);
+  lowerLip.setAttribute("d",lowD);
+  mouth.setAttribute("d",mD);
+  mouthClipShape.setAttribute("d",mD);
+  lips.setAttribute("d",mD);
+  lipSeam.setAttribute("d",seamD);
+  lipSeam.setAttribute("opacity",(effOpen<0.14?0.68:0.15).toFixed(2));
+
+  var shineY=(innerBot+lowOuterY)*0.49;
+  var shineW=Math.max(4,w*0.42);
+  var shD="M"+(cx-shineW)+" "+shineY+" Q"+cx+" "+(shineY+2.0)+" "+(cx+shineW)+" "+shineY+" Q"+cx+" "+(shineY+0.6)+" "+(cx-shineW)+" "+shineY+"Z";
+  lipShine.setAttribute("d",shD);
+
+  var showTopTeeth=effOpen>0.13||bt>0.35;
+  var th=showTopTeeth?Math.min(6.4,(effOpen*7.0)+(bt*3.4)):0;
+  teethTop.setAttribute("x",cx-w*0.74);
+  teethTop.setAttribute("y",innerTop-0.5);
+  teethTop.setAttribute("width",w*1.48);
+  teethTop.setAttribute("height",th);
+
+  var bh=effOpen>0.52?Math.min(3.4,(effOpen-0.52)*6.5):0;
+  teethBot.setAttribute("x",cx-w*0.60);
+  teethBot.setAttribute("y",innerBot-bh+0.5);
+  teethBot.setAttribute("width",w*1.20);
+  teethBot.setAttribute("height",bh);
+
+  var tgShow=effOpen>0.28?Math.min(5.8,effOpen*5.4+tg*1.8):0;
+  var tgCy=innerBot-1.6-tg*3.8;
+  tongue.setAttribute("cx",cx);
+  tongue.setAttribute("cy",tgCy);
+  tongue.setAttribute("rx",Math.max(6,w*0.54));
+  tongue.setAttribute("ry",tgShow);
+  if(tgShow>1.8){
+    tongueFurrow.setAttribute("d","M"+cx+" "+(tgCy-tgShow*0.4)+" L"+cx+" "+(tgCy+tgShow*0.6));
+    tongueFurrow.setAttribute("opacity","0.45");
+  }else{
+    tongueFurrow.setAttribute("opacity","0");
+  }
+}
+
+function frame(ms){
+  rafId=0;
+  if(dormant)return;
+  var dt=last?Math.min(.05,Math.max(.001,(ms-last)/1000)):.016;
+  last=ms;
+  var s=ms/1000;
+
+  var targetLevel=speaking?Math.max(0,Math.min(1,liveLevel)):0;
+  smoothLevel=expLerp(smoothLevel,targetLevel,speaking?28:20,dt);
+
+  var to=0,tw=1,tpk=0,tlp=0,tbt=0,ttg=0,tsmile=0;
+  if(currentGesture==="GREETING_WAVE"||currentGesture==="LAUGHING_WARM")tsmile=0.52;
+  else if(currentGesture==="ATTENTIVE_LISTENING"||currentGesture==="AGREEING_NOD")tsmile=0.25;
+  else if(speaking)tsmile=0.12;
+
+  if(speaking){
+    if(smoothLevel>0.022){
+      var energy=Math.min(1.0,Math.pow(smoothLevel,0.68)*1.15);
+      if(seq.length>0){
+        if(audioProgress>=0&&audioProgress<=1){
+          var targetU=Math.max(0,Math.min(D-0.02,audioProgress*D));
+          curU=expLerp(curU,targetU,Math.abs(targetU-curU)>1.8?26:16,dt);
+        }else{
+          var cadence=ups*(0.78+energy*0.44);
+          curU=Math.min(curU+cadence*dt,D-0.02);
+        }
+        var sg=segAt(curU);
+        if(sg){
+          if(sg.p){
+            to=sg.sp?(0.10+energy*0.18):(0.02+energy*0.06);
+            tw=1.0;
+          }else if(sg.lp>0.5){
+            to=0.0;tw=0.95;tlp=sg.lp;
+          }else if(sg.bt>0.5){
+            to=0.14+energy*0.10;tw=1.06;tbt=sg.bt;
+          }else if(sg.o<=0.24){
+            to=0.12+energy*0.16;tw=sg.w;tpk=sg.pk;ttg=sg.tg;
+          }else{
+            to=Math.min(1.0,sg.o*(0.34+0.74*energy));
+            tw=sg.w;tpk=sg.pk*(0.7+0.3*energy);ttg=sg.tg;
+          }
+        }
+      }else{
+        var syll=0.5+0.5*Math.sin(s*15.0);
+        to=Math.min(0.92,(0.20+0.66*syll)*energy);
+        tw=0.84+0.30*Math.sin(s*9.0);
+        tpk=Math.max(0,-Math.sin(s*9.0))*0.45;
+      }
+    }else{
+      to=0.015;tw=1.0;
+    }
+  }
+
+  open=expLerp(open,to,speaking?36:22,dt);
+  wid=expLerp(wid,tw,speaking?28:18,dt);
+  pucker=expLerp(pucker,tpk,26,dt);
+  lipPress=expLerp(lipPress,tlp,34,dt);
+  bite=expLerp(bite,tbt,30,dt);
+  tongueLift=expLerp(tongueLift,ttg,28,dt);
+  smile=expLerp(smile,tsmile,8,dt);
+
+  renderMouth(open,wid,pucker,lipPress,bite,tongueLift,smile);
+
+  chinShadow.setAttribute("cy",263+open*3.4);
+  chinLight.setAttribute("cy",269+open*3.4);
+
+  var targetNap=currentGesture==="RESTING_NAP"?1:0;
+  napFactor=expLerp(napFactor,targetNap,4,dt);
+  if(ms>blinkAt&&!blinkActive){
+    blinkActive=true;blinkPhase=0;
+    blinkAt=ms+2200+Math.random()*3600;
+  }
+  var k=1;
+  if(blinkActive){
+    blinkPhase+=dt*8.2;
+    if(blinkPhase>=1){blinkActive=false;k=1;}
+    else{k=Math.max(0.02,Math.abs(Math.cos(blinkPhase*Math.PI)));}
+  }
+  var targetEyeOpen=k*(1-0.84*napFactor);
+  eyeLid=expLerp(eyeLid,targetEyeOpen,48,dt);
+  var closedAmt=1-eyeLid;
+  var lidBotY=162+closedAmt*25.5;
+  var lidCurveY=165+closedAmt*25.5;
+  lidL.setAttribute("d","M153 160 H191 V"+lidBotY.toFixed(1)+" Q172 "+lidCurveY.toFixed(1)+" 153 "+lidBotY.toFixed(1)+"Z");
+  lidR.setAttribute("d","M209 160 H247 V"+lidBotY.toFixed(1)+" Q228 "+lidCurveY.toFixed(1)+" 209 "+lidBotY.toFixed(1)+"Z");
+  var lashDrop=closedAmt*18.5;
+  lashL.setAttribute("d","M154 177 Q172 "+(163+lashDrop).toFixed(1)+" 190 177");
+  lashR.setAttribute("d","M210 177 Q228 "+(163+lashDrop).toFixed(1)+" 246 177");
+
+  if(ms>gAt){
+    if(currentGesture==="THINKING_REFLECTIVE"){
+      gtx=2.5+Math.random()*1.5;gty=-1.6-Math.random()*0.7;
+      gAt=ms+1100+Math.random()*1400;
+    }else{
+      gtx=(Math.random()-.5)*4.0;gty=(Math.random()-.5)*1.9;
+      gAt=ms+950+Math.random()*2000;
+    }
+  }
+  gx=expLerp(gx,gtx,7,dt);
+  gy=expLerp(gy,gty,7,dt);
+  pl.setAttribute("cx",172+gx);pl.setAttribute("cy",176+gy);
+  pr.setAttribute("cx",228+gx);pr.setAttribute("cy",176+gy);
+  hl.setAttribute("cx",174.4+gx);hl.setAttribute("cy",173.4+gy);
+  hr.setAttribute("cx",230.4+gx);hr.setAttribute("cy",173.4+gy);
+  hl2.setAttribute("cx",169.8+gx);hl2.setAttribute("cy",178.4+gy);
+  hr2.setAttribute("cx",225.8+gx);hr2.setAttribute("cy",178.4+gy);
+
+  if(currentGesture==="AGREEING_NOD"||currentGesture==="LAUGHING_WARM")nodPhase+=dt*6.5;
+  else nodPhase=0;
+
+  var laughBounce=currentGesture==="LAUGHING_WARM"?Math.sin(s*14)*2.0:0;
+  var agreeNod=currentGesture==="AGREEING_NOD"?Math.sin(nodPhase)*2.5:0;
+  var thinkTilt=currentGesture==="THINKING_REFLECTIVE"?3.0:0;
+  var speakAccent=speaking?(open*1.1+smoothLevel*1.6):0;
+
+  var lean=Math.sin(s*.55)*1.0+(speaking?Math.sin(s*1.25)*0.85:0);
+  var sway=Math.sin(s*.65)*.50+(speaking?Math.sin(s*1.55)*.60:0)+thinkTilt;
+  var nod=Math.sin(s*1.15)*.70+speakAccent+agreeNod+laughBounce+napFactor*4.0;
+
+  head.setAttribute("transform","translate("+(lean+sway*.75)+","+nod+") rotate("+sway+" 200 280)");
+  var browLift=(speaking?-1.1*open-smoothLevel*1.5:0)+(currentGesture==="GREETING_WAVE"||currentGesture==="LAUGHING_WARM"?-1.9:0)+(currentGesture==="THINKING_REFLECTIVE"?-1.1:0);
+  brows.setAttribute("transform","translate(0,"+browLift+")");
+  body.setAttribute("transform","translate("+(lean*0.75)+","+(Math.sin(s*1.45)*0.85+laughBounce*0.4)+")");
+
+  if(!dormant){rafId=requestAnimationFrame(frame);}
+}
+frame((window.performance&&performance.now)?performance.now():Date.now());
+
+window.avatarSetDormant=function(isDormant){
+  var next=!!isDormant;
+  if(dormant===next)return;
+  dormant=next;
+  if(dormant){
+    if(rafId){cancelAnimationFrame(rafId);rafId=0;}
+    last=0;
+  }else{
+    last=0;
+    if(!rafId){rafId=requestAnimationFrame(frame);}
+  }
+};
+
+window.avatarSyncLive=function(isSpeakingNow,level,transcript,gestureName,progress){
+  var nextSpeaking=!!isSpeakingNow;
+  if(!nextSpeaking&&speaking){
+    lastTranscript="";seq=[];D=1;idx=0;curU=0;audioProgress=-1;
+  }
+  speaking=nextSpeaking;
+  liveLevel=typeof level==="number"&&isFinite(level)?Math.max(0,Math.min(1,level)):0;
+  audioProgress=(nextSpeaking&&typeof progress==="number"&&isFinite(progress)&&progress>=0&&progress<=1)?progress:-1;
+  if(typeof gestureName==="string"&&gestureName){
+    currentGesture=gestureName;
+  }
+  if(nextSpeaking&&typeof transcript==="string"){
+    updateTranscript(transcript);
+  }
+  if(!dormant&&!rafId){
+    rafId=requestAnimationFrame(frame);
+  }
+};
+
+window.avatarStop=function(){
+  speaking=false;liveLevel=0;audioProgress=-1;lastTranscript="";seq=[];D=1;idx=0;curU=0;last=0;
+  if(rafId){cancelAnimationFrame(rafId);rafId=0;}
+};
+})();
+</script>
+</body>
+</html>

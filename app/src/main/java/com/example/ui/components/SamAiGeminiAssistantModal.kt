@@ -130,6 +130,8 @@ fun SamAiGeminiAssistantModal(
     var pendingAutoHangupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var pendingNavigationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showVideoQuotaExhaustedDialog by remember { mutableStateOf(false) }
+    var isSimliQuotaExhausted by remember { mutableStateOf(false) }
+    var shouldPrewarmFallbackAvatar by remember { mutableStateOf(false) }
     val currentUserId by viewModel.currentUserId.collectAsState()
     val controlSignalHandlerRef = remember {
         java.util.concurrent.atomic.AtomicReference<(String, String) -> Unit>({ _, _ -> })
@@ -229,15 +231,15 @@ fun SamAiGeminiAssistantModal(
                 }
             },
             onAiAudioPcm24k = { pcm24k ->
-                if (isVideoCallMode) {
+                if (isVideoCallMode && !isSimliQuotaExhausted) {
                     simliManager.sendGeminiPcm24k(pcm24k)
                 }
             },
             isExternalAvatarAudioActive = {
-                isVideoCallMode && simliManager.isStreamingAudioReady()
+                isVideoCallMode && !isSimliQuotaExhausted && simliManager.isStreamingAudioReady()
             },
             isExternalAvatarSpeaking = {
-                isVideoCallMode && simliManager.isAvatarSpeaking.value
+                isVideoCallMode && !isSimliQuotaExhausted && simliManager.isAvatarSpeaking.value
             },
             onInterruptExternalAvatar = {
                 simliManager.skipPendingAudio()
@@ -254,15 +256,31 @@ fun SamAiGeminiAssistantModal(
     }
 
     LaunchedEffect(isOverlayVisible, currentUserId) {
-        com.example.util.VideoCallQuotaManager.syncAndMergeWithCloud(
+        val synced = com.example.util.VideoCallQuotaManager.syncAndMergeWithCloud(
             context = context,
             accountKey = currentUserId,
             firebaseUid = com.example.data.remote.FirebaseAuthService.currentFirebaseUser?.uid
         )
+        isSimliQuotaExhausted = synced.isSimliExhausted
+        shouldPrewarmFallbackAvatar = isVideoCallMode
     }
 
-    LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized, isOverlayVisible) {
-        if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible) {
+    val isHtmlFallbackAvatarActive = isVideoCallMode &&
+        (isSimliQuotaExhausted ||
+            simliState == com.example.util.SimliAvatarState.KEY_MISSING ||
+            simliState == com.example.util.SimliAvatarState.ERROR)
+
+    LaunchedEffect(isVoiceCallActive, isVideoCallMode, isHtmlFallbackAvatarActive) {
+        if (isVoiceCallActive && isVideoCallMode) {
+            realtimeManager.setMaleFallbackAvatar(isHtmlFallbackAvatarActive)
+            directVideoCallManager.setMaleFallbackAvatar(isHtmlFallbackAvatarActive)
+        } else {
+            directVideoCallManager.setMaleFallbackAvatar(false)
+        }
+    }
+
+    LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized, isOverlayVisible, isSimliQuotaExhausted) {
+        if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible && !isSimliQuotaExhausted) {
             simliManager.start()
         } else {
             simliManager.stop()
@@ -283,9 +301,21 @@ fun SamAiGeminiAssistantModal(
                 }
             } else {
                 when (liveCallState) {
-                    VoiceCallState.SAM_SPEAKING, VoiceCallState.USER_SPEAKING -> realtimeManager.soundLevel.value
+                    VoiceCallState.SAM_SPEAKING -> realtimeManager.soundLevel.value.coerceAtLeast(ttsManager.ttsSoundLevel.value)
+                    VoiceCallState.USER_SPEAKING -> realtimeManager.soundLevel.value
                     else -> 0f
                 }
+            }
+        }
+    }
+
+    val readLivePlaybackProgress = remember(ttsManager, realtimeManager) {
+        {
+            if (liveCallState != VoiceCallState.SAM_SPEAKING) {
+                -1f
+            } else {
+                val ttsProg = ttsManager.ttsPlaybackProgress.value
+                if (ttsProg in 0f..1f) ttsProg else realtimeManager.aiPlaybackProgress.value
             }
         }
     }
@@ -364,13 +394,16 @@ fun SamAiGeminiAssistantModal(
         isVoiceCallMinimized = false
         isVoiceCallActive = true
         viewModel.updateBackgroundVoiceCallMuted(false)
+        realtimeManager.setMaleFallbackAvatar(false)
+        directVideoCallManager.setMaleFallbackAvatar(false)
         realtimeManager.setMuted(false)
         realtimeManager.startCall(videoMode = false)
     }
 
     val beginLiveVideoCall = {
         val accountKey = viewModel.currentUserId.value
-        if (com.example.util.VideoCallQuotaManager.isVideoQuotaExhausted(context, accountKey)) {
+        val initialQuota = com.example.util.VideoCallQuotaManager.getStatus(context, accountKey)
+        if (initialQuota.isExhausted) {
             showVideoQuotaExhaustedDialog = true
         } else {
             hasCameraPermission = ContextCompat.checkSelfPermission(
@@ -379,7 +412,7 @@ fun SamAiGeminiAssistantModal(
             ) == PackageManager.PERMISSION_GRANTED
             // L'appel vidéo Sara utilise exactement la même technologie temps réel que Vocal Saturne
             // (GoogleGeminiLiveCallManager en mode vidéo + voix Aoede + images caméra en direct vers Simli)
-            // avec repli silencieux AudioRecord PCM vers DirectFrenchVideoCallManager (zéro bip SpeechRecognizer).
+            // avec bascule automatique ultra-rapide vers l'avatar de secours après 5 min (30 min au total/jour).
             directVideoCallManager.stopCall()
             realtimeManager.stopCall()
             isListeningVoice = false
@@ -394,6 +427,8 @@ fun SamAiGeminiAssistantModal(
             isCallNoticeError = false
             liveCallState = VoiceCallState.CONNECTING
             isVideoCallMode = true
+            isSimliQuotaExhausted = initialQuota.isSimliExhausted
+            shouldPrewarmFallbackAvatar = true
             completedCallTurnCount = 0
             marriageProposalCount = 0
             isSafetyHangupTriggered = false
@@ -402,6 +437,10 @@ fun SamAiGeminiAssistantModal(
             isVoiceCallMinimized = false
             isVoiceCallActive = true
             viewModel.updateBackgroundVoiceCallMuted(false)
+            val willStartInHtmlFallback = initialQuota.isSimliExhausted ||
+                com.example.data.local.ApiKeyManager.getOrderedSimliCandidateKeys(context = context).isEmpty()
+            realtimeManager.setMaleFallbackAvatar(willStartInHtmlFallback)
+            directVideoCallManager.setMaleFallbackAvatar(willStartInHtmlFallback)
             realtimeManager.setMuted(false)
             realtimeManager.startCall(videoMode = true)
         }
@@ -416,6 +455,7 @@ fun SamAiGeminiAssistantModal(
         isVoiceCallActive = false
         isVoiceCallMinimized = false
         isVideoCallMode = false
+        shouldPrewarmFallbackAvatar = false
         latestVideoFrameRef.set(null)
         isUsingFallbackRest = false
         isLiveMicMuted = false
@@ -635,7 +675,7 @@ fun SamAiGeminiAssistantModal(
         }
     }
 
-    // Décompte invisible du plafond quotidien d'appel vidéo (10 min / jour, appel vidéo uniquement)
+    // Décompte quotidien d'appel vidéo : 30 min au total / jour (5 min Simli Sara + 25 min avatar de secours Sam AI)
     LaunchedEffect(isVoiceCallActive, isVideoCallMode, isVoiceCallMinimized, isOverlayVisible) {
         if (isVoiceCallActive && isVideoCallMode && !isVoiceCallMinimized && isOverlayVisible) {
             val accountKey = viewModel.currentUserId.value
@@ -645,10 +685,16 @@ fun SamAiGeminiAssistantModal(
                 accountKey = accountKey,
                 firebaseUid = firebaseUid
             )
+            isSimliQuotaExhausted = cloudMerged.isSimliExhausted
+            shouldPrewarmFallbackAvatar = true
             if (cloudMerged.isExhausted) {
+                com.example.util.VideoCallQuotaManager.playShortAlarm()
                 hangUpLiveCall()
                 showVideoQuotaExhaustedDialog = true
                 return@LaunchedEffect
+            }
+            if (!cloudMerged.isSimliExhausted && cloudMerged.remainingSimliSeconds <= 20L && !isUsingFallbackRest) {
+                realtimeManager.prewarmMaleFallbackSession()
             }
 
             var secondsSinceSync = 0
@@ -661,13 +707,43 @@ fun SamAiGeminiAssistantModal(
                     simliState == com.example.util.SimliAvatarState.LIVE
                 if (!isSessionConnected) continue
 
+                val wasSimliExhausted = isSimliQuotaExhausted
+                val isSimliActiveThisSecond = !wasSimliExhausted &&
+                    simliState == com.example.util.SimliAvatarState.LIVE
                 val status = com.example.util.VideoCallQuotaManager.consumeVideoCallSeconds(
                     context = context,
                     accountKey = viewModel.currentUserId.value,
-                    secondsToAdd = 1L
+                    secondsToAdd = 1L,
+                    consumeSimli = isSimliActiveThisSecond
                 )
                 secondsSinceSync++
+
+                if (!status.isSimliExhausted) {
+                    shouldPrewarmFallbackAvatar = true
+                    if (status.remainingSimliSeconds <= 20L && !isUsingFallbackRest) {
+                        realtimeManager.prewarmMaleFallbackSession()
+                    }
+                } else if (!wasSimliExhausted && !status.isExhausted) {
+                    // 5 min Simli écoulées : alarme exacte de 0,10 s et bascule immédiate (< 1 ms) sans attendre de recomposition
+                    isSimliQuotaExhausted = true
+                    shouldPrewarmFallbackAvatar = true
+                    realtimeManager.setMaleFallbackAvatar(true)
+                    directVideoCallManager.setMaleFallbackAvatar(true)
+                    simliManager.stop()
+                    com.example.util.VideoCallQuotaManager.playShortAlarm()
+                    val remainingMinutes = ((status.remainingTotalSeconds + 59L) / 60L).coerceAtLeast(1L).toInt()
+                    liveCallStatusNotice = context.getString(R.string.video_call_simli_switched_notice, remainingMinutes)
+                    isCallNoticeError = false
+                    com.example.util.VideoCallQuotaManager.pushToCloudAsync(
+                        context = context,
+                        accountKey = viewModel.currentUserId.value,
+                        firebaseUid = com.example.data.remote.FirebaseAuthService.currentFirebaseUser?.uid
+                    )
+                    secondsSinceSync = 0
+                }
+
                 if (status.isExhausted) {
+                    com.example.util.VideoCallQuotaManager.playShortAlarm()
                     com.example.util.VideoCallQuotaManager.pushToCloudAsync(
                         context = context,
                         accountKey = viewModel.currentUserId.value,
@@ -1277,23 +1353,29 @@ fun SamAiGeminiAssistantModal(
                                         viewModel.askSamAiGemini(
                                             userQuestion = query,
                                             isVoiceCall = true,
-                                            isSaraVideoPersona = isVideoCallMode,
+                                            isSaraVideoPersona = isVideoCallMode && !isHtmlFallbackAvatarActive,
                                             videoFrameJpeg = if (isVideoCallMode) latestVideoFrameRef.get() else null,
                                             onReply = { botReply ->
                                                 if (isVoiceCallActive) {
+                                                    liveAiDraft = botReply
                                                     liveCallState = VoiceCallState.SAM_SPEAKING
                                                     ttsManager.speakWithCallback(
                                                         text = botReply,
                                                         language = "Français",
-                                                        voiceNameOverride = if (isVideoCallMode) "Aoede" else "Puck",
-                                                        onStart = { liveCallState = VoiceCallState.SAM_SPEAKING },
+                                                        voiceNameOverride = if (isVideoCallMode && !isHtmlFallbackAvatarActive) "Aoede" else "Puck",
+                                                        onStart = {
+                                                            liveAiDraft = botReply
+                                                            liveCallState = VoiceCallState.SAM_SPEAKING
+                                                        },
                                                         onDone = {
                                                             if (isVoiceCallActive) {
+                                                                liveAiDraft = ""
                                                                 liveCallState = VoiceCallState.USER_SPEAKING
                                                             }
                                                         },
                                                         onError = {
                                                             if (isVoiceCallActive) {
+                                                                liveAiDraft = ""
                                                                 liveCallState = VoiceCallState.USER_SPEAKING
                                                             }
                                                         }
@@ -1487,6 +1569,7 @@ fun SamAiGeminiAssistantModal(
                     callState = liveCallState,
                     isMicMuted = isLiveMicMuted,
                     activeSoundLevelProvider = readLiveSoundLevel,
+                    playbackProgressProvider = readLivePlaybackProgress,
                     hasCameraPermission = hasCameraPermission,
                     userTranscript = liveUserDraft,
                     aiTranscript = liveAiDraft,
@@ -1496,6 +1579,8 @@ fun SamAiGeminiAssistantModal(
                     simliVideoTrack = simliVideoTrack,
                     simliEglContext = simliManager.getEglContext(),
                     simliErrorNotice = simliErrorNotice,
+                    forceFallbackAvatar = isSimliQuotaExhausted,
+                    prewarmFallbackAvatar = shouldPrewarmFallbackAvatar,
                     onVideoFrameCaptured = { jpegBytes, motionScore ->
                         latestVideoFrameRef.set(jpegBytes)
                         if (isUsingFallbackRest) {
@@ -1519,6 +1604,8 @@ fun SamAiGeminiAssistantModal(
                         liveUserDraft = ""
                         liveAiDraft = ""
                         liveCallState = VoiceCallState.CONNECTING
+                        realtimeManager.setMaleFallbackAvatar(false)
+                        directVideoCallManager.setMaleFallbackAvatar(false)
                         realtimeManager.setMuted(isLiveMicMuted)
                         realtimeManager.startCall(videoMode = false)
                     },

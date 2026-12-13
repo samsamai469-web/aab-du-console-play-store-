@@ -65,6 +65,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     private val _ttsSoundLevel = MutableStateFlow(0f)
     val ttsSoundLevel: StateFlow<Float> = _ttsSoundLevel.asStateFlow()
 
+    private val _ttsPlaybackProgress = MutableStateFlow(-1f)
+    val ttsPlaybackProgress: StateFlow<Float> = _ttsPlaybackProgress.asStateFlow()
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var speechJob: Job? = null
@@ -712,6 +715,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     private var localTtsWatchdog: Runnable? = null
     @Volatile
     private var activeUtteranceId: String? = null
+    @Volatile
+    private var localTtsSawAudioAvailable: Boolean = false
+    private var localTtsProgressJob: Job? = null
     private val cachedVoicesByLang = java.util.concurrent.ConcurrentHashMap<String, android.speech.tts.Voice>()
     private val cachedAudioFileNames = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile
@@ -806,6 +812,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         if (utteranceId != null && activeUtteranceId != null && utteranceId != activeUtteranceId) return
+                        localTtsSawAudioAvailable = false
                         isGlobalTtsSpeaking = true
                         SpeechRecognitionManager.pauseAllActiveRecognizersForTts()
                         mainHandler.post {
@@ -818,6 +825,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                     override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
                         if (utteranceId != null && activeUtteranceId != null && utteranceId != activeUtteranceId) return
                         if (audio != null && audio.size >= 4) {
+                            localTtsSawAudioAvailable = true
                             var sumSq = 0.0
                             val samples = audio.size / 2
                             var idx = 0
@@ -837,9 +845,12 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                     override fun onDone(utteranceId: String?) {
                         if (utteranceId != null && activeUtteranceId != null && utteranceId != activeUtteranceId) return
                         clearLocalTtsWatchdog()
+                        localTtsProgressJob?.cancel()
+                        localTtsProgressJob = null
                         activeUtteranceId = null
                         isGlobalTtsSpeaking = false
                         _ttsSoundLevel.value = 0f
+                        _ttsPlaybackProgress.value = -1f
                         lastGlobalTtsEndTimeMs = System.currentTimeMillis()
                         abandonPlaybackAudioFocus()
                         val callback = activeOnDoneCallback
@@ -854,9 +865,12 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                     override fun onError(utteranceId: String?) {
                         if (utteranceId != null && activeUtteranceId != null && utteranceId != activeUtteranceId) return
                         clearLocalTtsWatchdog()
+                        localTtsProgressJob?.cancel()
+                        localTtsProgressJob = null
                         activeUtteranceId = null
                         isGlobalTtsSpeaking = false
                         _ttsSoundLevel.value = 0f
+                        _ttsPlaybackProgress.value = -1f
                         lastGlobalTtsEndTimeMs = System.currentTimeMillis()
                         abandonPlaybackAudioFocus()
                         val callback = activeOnErrorCallback
@@ -1523,15 +1537,16 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                     } else {
                         // Attente précise de la fin de lecture dans le buffer matériel AudioTrack
                         val track = localTrack!!
-                        val totalFrames = totalPcmBytesWritten / 2L
+                        val totalFrames = (totalPcmBytesWritten / 2L).coerceAtLeast(1L)
                         val maxWaitMs = ((totalFrames * 1000L) / (detectedSampleRate * naturalSpeed)).toLong() + 1200L
                         val waitStart = System.currentTimeMillis()
                         while (isActive && isNeuralPlaying && isRequestStillValid()) {
                             val playedFrames = try { track.playbackHeadPosition.toLong() } catch (_: Exception) { totalFrames }
+                            _ttsPlaybackProgress.value = (playedFrames.toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f)
                             if (playedFrames >= totalFrames || (System.currentTimeMillis() - waitStart) > maxWaitMs) {
                                 break
                             }
-                            delay(35L)
+                            delay(24L)
                         }
                     }
 
@@ -1539,6 +1554,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                         isNeuralPlaying = false
                         isGlobalTtsSpeaking = false
                         _ttsSoundLevel.value = 0f
+                        _ttsPlaybackProgress.value = -1f
                         lastGlobalTtsEndTimeMs = System.currentTimeMillis()
                         val cb = activeOnDoneCallback
                         activeOnDoneCallback = null
@@ -1623,11 +1639,13 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                                 isNeuralPlaying = false
                                 isGlobalTtsSpeaking = false
                                 _ttsSoundLevel.value = 0f
+                                _ttsPlaybackProgress.value = -1f
                                 lastGlobalTtsEndTimeMs = System.currentTimeMillis()
                             }
                         } else {
                             isNeuralPlaying = false
                             _ttsSoundLevel.value = 0f
+                            _ttsPlaybackProgress.value = -1f
                         }
                     }
                 }
@@ -1640,6 +1658,100 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         }
         firstAudioSignal.complete(false)
         false
+    }
+
+    private suspend fun playCachedWavViaAudioTrack(
+        cachedFile: File,
+        naturalSpeed: Float,
+        requestGeneration: Long
+    ): Boolean = withContext(Dispatchers.IO) {
+        var track: AudioTrack? = null
+        try {
+            val raw = cachedFile.readBytes()
+            if (!hasRiffWavHeader(raw) || raw.size < 48) return@withContext false
+            val sampleRate = ByteBuffer.wrap(raw, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int.coerceIn(8000, 48000)
+            val pcmLen = (raw.size - 44) and 0x7FFFFFFE
+            if (pcmLen < 200) return@withContext false
+
+            val created = createStreamingAudioTrack(sampleRate, naturalSpeed) ?: return@withContext false
+            val canStart = withContext(Dispatchers.Main) {
+                if (requestGeneration != activeSpeechGeneration.get() || !isGlobalTtsSpeaking) {
+                    false
+                } else {
+                    releaseMediaPlayer()
+                    requestPlaybackAudioFocus()
+                    isNeuralPlaying = true
+                    SpeechRecognitionManager.pauseAllActiveRecognizersForTts()
+                    true
+                }
+            }
+            if (!canStart) {
+                releaseStreamAudioTrack(created)
+                return@withContext false
+            }
+
+            track = created
+            activeAudioTrack = created
+            created.play()
+            mainHandler.post {
+                if (requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
+                    activeOnStartCallback?.invoke()
+                }
+            }
+
+            val totalFrames = (pcmLen / 2L).coerceAtLeast(1L)
+            var offset = 44
+            val endLimit = 44 + pcmLen
+            while (offset < endLimit && isActive && isNeuralPlaying && requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
+                val slice = minOf(1920, endLimit - offset) and 0x7FFFFFFE
+                if (slice <= 0) break
+                val written = created.write(raw, offset, slice)
+                if (written <= 0) break
+                updatePcmSoundLevel(raw, offset, written)
+                val playedNow = try { created.playbackHeadPosition.toLong() } catch (_: Exception) { ((offset - 44 + written) / 2L) }
+                _ttsPlaybackProgress.value = (playedNow.toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f)
+                offset += written
+            }
+
+            val maxWaitMs = ((totalFrames * 1000L) / (sampleRate * naturalSpeed)).toLong() + 1200L
+            val waitStart = System.currentTimeMillis()
+            while (isActive && isNeuralPlaying && requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
+                val playedFrames = try { created.playbackHeadPosition.toLong() } catch (_: Exception) { totalFrames }
+                _ttsPlaybackProgress.value = (playedFrames.toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f)
+                if (playedFrames >= totalFrames || (System.currentTimeMillis() - waitStart) > maxWaitMs) {
+                    break
+                }
+                delay(24L)
+            }
+
+            if (isNeuralPlaying && requestGeneration == activeSpeechGeneration.get() && isGlobalTtsSpeaking) {
+                isNeuralPlaying = false
+                isGlobalTtsSpeaking = false
+                _ttsSoundLevel.value = 0f
+                _ttsPlaybackProgress.value = -1f
+                lastGlobalTtsEndTimeMs = System.currentTimeMillis()
+                val cb = activeOnDoneCallback
+                activeOnDoneCallback = null
+                mainHandler.post { cb?.invoke() }
+            }
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w("TtsManager", "Lecture cache AudioTrack échouée (${t.message}), repli MediaPlayer")
+            false
+        } finally {
+            withContext(NonCancellable) {
+                releaseStreamAudioTrack(track)
+                if (requestGeneration == activeSpeechGeneration.get() && isNeuralPlaying) {
+                    isNeuralPlaying = false
+                    isGlobalTtsSpeaking = false
+                    _ttsSoundLevel.value = 0f
+                    _ttsPlaybackProgress.value = -1f
+                    abandonPlaybackAudioFocus()
+                }
+            }
+        }
     }
 
     private suspend fun playAudioFileWithMediaPlayer(
@@ -1771,6 +1883,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                         isExternalAvatarSpeaking = isExternalAvatarSpeaking
                     )
                 }
+                if (playCachedWavViaAudioTrack(cachedFile, naturalSpeed, requestGeneration)) {
+                    return@withContext true
+                }
                 return@withContext playAudioFileWithMediaPlayer(
                     audioFileToPlay = cachedFile,
                     cachedFile = cachedFile,
@@ -1900,11 +2015,19 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                             !v.features.contains("notInstalled")
                     }
                     .sortedWith(
-                        compareByDescending<android.speech.tts.Voice> { it.quality }
-                            .thenByDescending { v ->
-                                val n = v.name.lowercase(Locale.ROOT)
-                                if (n.contains("frd") || n.contains("male") || n.contains("iom") || n.contains("thomas") || n.contains("cfb") || n.contains("rjd") || n.contains("gba")) 1 else 0
+                        compareByDescending<android.speech.tts.Voice> { v ->
+                            val n = v.name.lowercase(Locale.ROOT)
+                            when {
+                                n.contains("frd") || n.contains("frb") || n.contains("male") ||
+                                    n.contains("iom") || n.contains("thomas") || n.contains("cfb") ||
+                                    n.contains("rjd") || n.contains("gba") || n.contains("nicolas") ||
+                                    n.contains("remy") || n.contains("henri") || n.contains("alain") ||
+                                    n.contains("bernard") || n.contains("guillaume") || n.contains("mathieu") ||
+                                    n.contains("homme") -> 1
+                                n.contains("fra") || n.contains("frc") || n.contains("vlf") || n.contains("female") -> -1
+                                else -> 0
                             }
+                        }.thenByDescending { it.quality }
                     )
                     .firstOrNull()
                 if (best != null) {
@@ -1990,7 +2113,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
 
             val naturalSpeed = computeNaturalSpeed(rate)
             tts?.setSpeechRate(naturalSpeed)
-            tts?.setPitch(1.02f)
+            tts?.setPitch(0.96f)
 
             val params = android.os.Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
@@ -1998,6 +2121,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             }
             val utteranceId = "sam_tts_${System.nanoTime()}"
             activeUtteranceId = utteranceId
+            localTtsSawAudioAvailable = false
             clearLocalTtsWatchdog()
             val result = tts?.speak(ensureNaturalSentenceEnding(spokenText), TextToSpeech.QUEUE_FLUSH, params, utteranceId)
             if (result == TextToSpeech.ERROR) {
@@ -2010,13 +2134,32 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
                 activeOnStartCallback = null
                 errCb?.invoke()
             } else {
+                val estimatedDurationMs = maxOf(900L, (spokenText.length * 64L / naturalSpeed).toLong())
+                val startedMs = System.currentTimeMillis()
+                localTtsProgressJob?.cancel()
+                localTtsProgressJob = scope.launch {
+                    delay(180L)
+                    while (isActive && activeUtteranceId == utteranceId && isGlobalTtsSpeaking) {
+                        val elapsedMs = System.currentTimeMillis() - startedMs
+                        _ttsPlaybackProgress.value = (elapsedMs.toFloat() / estimatedDurationMs.toFloat()).coerceIn(0f, 0.96f)
+                        if (!localTtsSawAudioAvailable) {
+                            val sec = elapsedMs / 1000.0
+                            val syllableWave = kotlin.math.abs(kotlin.math.sin(sec * 11.0)) * 0.42 + 0.18
+                            _ttsSoundLevel.value = syllableWave.toFloat().coerceIn(0.14f, 0.68f)
+                        }
+                        delay(33L)
+                    }
+                }
                 val watchdogTimeoutMs = maxOf(5_000L, spokenText.length * 115L).coerceAtMost(25_000L)
                 val watchdog = Runnable {
                     if (activeUtteranceId == utteranceId) {
                         Log.w("TtsManager", "Watchdog TTS local expiré (${watchdogTimeoutMs}ms) -> libération état micro")
+                        localTtsProgressJob?.cancel()
+                        localTtsProgressJob = null
                         activeUtteranceId = null
                         isGlobalTtsSpeaking = false
                         _ttsSoundLevel.value = 0f
+                        _ttsPlaybackProgress.value = -1f
                         lastGlobalTtsEndTimeMs = System.currentTimeMillis()
                         abandonPlaybackAudioFocus()
                         try { tts?.stop() } catch (_: Exception) {}
@@ -2100,6 +2243,9 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         try {
             activeSpeechGeneration.incrementAndGet()
             activeUtteranceId = null
+            localTtsSawAudioAvailable = false
+            localTtsProgressJob?.cancel()
+            localTtsProgressJob = null
             clearLocalTtsWatchdog()
             pendingInitWatchdog?.let { mainHandler.removeCallbacks(it) }
             pendingInitWatchdog = null
@@ -2108,6 +2254,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
             }
             isGlobalTtsSpeaking = false
             _ttsSoundLevel.value = 0f
+            _ttsPlaybackProgress.value = -1f
             isNeuralPlaying = false
             pendingSpeech = null
             speechJob?.cancel()

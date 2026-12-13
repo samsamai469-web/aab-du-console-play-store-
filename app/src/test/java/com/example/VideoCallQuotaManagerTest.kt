@@ -35,65 +35,135 @@ class VideoCallQuotaManagerTest {
     }
 
     @Test
-    fun quotaLimit_blocksAtTenMinutesAndAllowsBelow() {
+    fun quotaLimit_switchesFromSimliAtFiveMinAndBlocksTotalAtThirtyMin() {
         val now = utcMillis(2026, 12, 11, 14, 0, 0)
 
         val initial = VideoCallQuotaManager.getStatus(context, "guest", nowMs = now, timeZone = utc)
         assertEquals(0L, initial.usedSecondsToday)
+        assertEquals(0L, initial.simliUsedSecondsToday)
+        assertEquals(300L, initial.remainingSimliSeconds)
+        assertEquals(1800L, initial.remainingTotalSeconds)
+        assertFalse(initial.isSimliExhausted)
         assertFalse(initial.isExhausted)
 
-        val almost = VideoCallQuotaManager.consumeVideoCallSeconds(
+        // 4m59s sur Simli : encore actif
+        val almostSimli = VideoCallQuotaManager.consumeVideoCallSeconds(
             context = context,
             accountKey = "guest",
-            secondsToAdd = 599L,
+            secondsToAdd = 299L,
+            consumeSimli = true,
             nowMs = now,
             timeZone = utc
         )
-        assertEquals(599L, almost.usedSecondsToday)
-        assertFalse(almost.isExhausted)
+        assertEquals(299L, almostSimli.usedSecondsToday)
+        assertEquals(299L, almostSimli.simliUsedSecondsToday)
+        assertFalse(almostSimli.isSimliExhausted)
+        assertFalse(almostSimli.isExhausted)
 
-        val reached = VideoCallQuotaManager.consumeVideoCallSeconds(
+        // 5m00s : Simli bascule sur l'avatar de secours, mais il reste 25 min sans couper l'appel
+        val simliReached = VideoCallQuotaManager.consumeVideoCallSeconds(
             context = context,
             accountKey = "guest",
             secondsToAdd = 1L,
+            consumeSimli = true,
             nowMs = now,
             timeZone = utc
         )
-        assertEquals(600L, reached.usedSecondsToday)
-        assertTrue(reached.isExhausted)
+        assertEquals(300L, simliReached.usedSecondsToday)
+        assertEquals(300L, simliReached.simliUsedSecondsToday)
+        assertTrue(simliReached.isSimliExhausted)
+        assertFalse(simliReached.isExhausted)
+        assertEquals(1500L, simliReached.remainingTotalSeconds)
+        assertTrue(VideoCallQuotaManager.isSimliQuotaExhausted(context, "guest", nowMs = now, timeZone = utc))
+        assertFalse(VideoCallQuotaManager.isVideoQuotaExhausted(context, "guest", nowMs = now, timeZone = utc))
+
+        // 24m59s supplémentaires sur l'avatar de secours (total = 29m59s)
+        val almostTotal = VideoCallQuotaManager.consumeVideoCallSeconds(
+            context = context,
+            accountKey = "guest",
+            secondsToAdd = 1499L,
+            consumeSimli = false,
+            nowMs = now,
+            timeZone = utc
+        )
+        assertEquals(1799L, almostTotal.usedSecondsToday)
+        assertEquals(300L, almostTotal.simliUsedSecondsToday)
+        assertFalse(almostTotal.isExhausted)
+
+        // 30m00s : plafond quotidien total atteint
+        val totalReached = VideoCallQuotaManager.consumeVideoCallSeconds(
+            context = context,
+            accountKey = "guest",
+            secondsToAdd = 1L,
+            consumeSimli = false,
+            nowMs = now,
+            timeZone = utc
+        )
+        assertEquals(1800L, totalReached.usedSecondsToday)
+        assertEquals(300L, totalReached.simliUsedSecondsToday)
+        assertTrue(totalReached.isSimliExhausted)
+        assertTrue(totalReached.isExhausted)
         assertTrue(VideoCallQuotaManager.isVideoQuotaExhausted(context, "guest", nowMs = now, timeZone = utc))
+    }
+
+    @Test
+    fun shortAlarmPcm_hasExact100MsDurationAndNonSilentWaveform() {
+        val pcm = VideoCallQuotaManager.buildShortAlarmPcm24k(VideoCallQuotaManager.TRANSITION_ALARM_DURATION_MS)
+        // 0,10 s à 24 000 Hz mono 16-bit = 2400 échantillons = 4800 octets
+        assertEquals(4800, pcm.size)
+        assertTrue(pcm.any { it.toInt() != 0 })
     }
 
     @Test
     fun guestAndAccountMerge_preventsBypassWhenCreatingAccountOrSigningOut() {
         val now = utcMillis(2026, 12, 11, 15, 0, 0)
 
-        // L'utilisateur consomme les 10 minutes en mode invité
+        // L'utilisateur consomme les 5 min Simli + 25 min secours = 30 min en mode invité
         VideoCallQuotaManager.consumeVideoCallSeconds(
             context = context,
             accountKey = "guest",
-            secondsToAdd = 600L,
+            secondsToAdd = 300L,
+            consumeSimli = true,
+            nowMs = now,
+            timeZone = utc
+        )
+        VideoCallQuotaManager.consumeVideoCallSeconds(
+            context = context,
+            accountKey = "guest",
+            secondsToAdd = 1500L,
+            consumeSimli = false,
             nowMs = now,
             timeZone = utc
         )
         assertTrue(VideoCallQuotaManager.isVideoQuotaExhausted(context, "guest", nowMs = now, timeZone = utc))
 
-        // Il crée ensuite un tout nouveau compte sur le même appareil : le quota reste bloqué
+        // Il crée ensuite un tout nouveau compte sur le même appareil : les deux quotas restent appliqués
         val newAccountStatus = VideoCallQuotaManager.getStatus(
             context = context,
             accountKey = "google_new_account_001",
             nowMs = now,
             timeZone = utc
         )
-        assertEquals(600L, newAccountStatus.usedSecondsToday)
+        assertEquals(1800L, newAccountStatus.usedSecondsToday)
+        assertEquals(300L, newAccountStatus.simliUsedSecondsToday)
+        assertTrue(newAccountStatus.isSimliExhausted)
         assertTrue(newAccountStatus.isExhausted)
 
-        // Et un compte qui consomme 600s puis repasse en invité reste bloqué aussi
+        // Et un compte qui consomme 1800s puis repasse en invité reste bloqué aussi
         VideoCallQuotaManager.clearForTests(context)
         VideoCallQuotaManager.consumeVideoCallSeconds(
             context = context,
             accountKey = "user_primary_999",
-            secondsToAdd = 600L,
+            secondsToAdd = 300L,
+            consumeSimli = true,
+            nowMs = now,
+            timeZone = utc
+        )
+        VideoCallQuotaManager.consumeVideoCallSeconds(
+            context = context,
+            accountKey = "user_primary_999",
+            secondsToAdd = 1500L,
+            consumeSimli = false,
             nowMs = now,
             timeZone = utc
         )
@@ -108,7 +178,16 @@ class VideoCallQuotaManagerTest {
         VideoCallQuotaManager.consumeVideoCallSeconds(
             context = context,
             accountKey = "guest",
-            secondsToAdd = 600L,
+            secondsToAdd = 300L,
+            consumeSimli = true,
+            nowMs = beforeMidnight,
+            timeZone = utc
+        )
+        VideoCallQuotaManager.consumeVideoCallSeconds(
+            context = context,
+            accountKey = "guest",
+            secondsToAdd = 1500L,
+            consumeSimli = false,
             nowMs = beforeMidnight,
             timeZone = utc
         )
@@ -122,6 +201,8 @@ class VideoCallQuotaManagerTest {
             timeZone = utc
         )
         assertEquals(0L, nextDayStatus.usedSecondsToday)
+        assertEquals(0L, nextDayStatus.simliUsedSecondsToday)
+        assertFalse(nextDayStatus.isSimliExhausted)
         assertFalse(nextDayStatus.isExhausted)
     }
 
@@ -134,7 +215,16 @@ class VideoCallQuotaManagerTest {
         VideoCallQuotaManager.consumeVideoCallSeconds(
             context = context,
             accountKey = "guest",
-            secondsToAdd = 600L,
+            secondsToAdd = 300L,
+            consumeSimli = true,
+            nowMs = today,
+            timeZone = utc
+        )
+        VideoCallQuotaManager.consumeVideoCallSeconds(
+            context = context,
+            accountKey = "guest",
+            secondsToAdd = 1500L,
+            consumeSimli = false,
             nowMs = today,
             timeZone = utc
         )
@@ -146,7 +236,8 @@ class VideoCallQuotaManagerTest {
             nowMs = rolledBackYesterday,
             timeZone = utc
         )
-        assertEquals(600L, rolledBackStatus.usedSecondsToday)
+        assertEquals(1800L, rolledBackStatus.usedSecondsToday)
+        assertEquals(300L, rolledBackStatus.simliUsedSecondsToday)
         assertTrue(rolledBackStatus.isExhausted)
 
         // Mais le vrai lendemain après 00h00 réinitialise normalement
@@ -157,6 +248,7 @@ class VideoCallQuotaManagerTest {
             timeZone = utc
         )
         assertEquals(0L, realTomorrowStatus.usedSecondsToday)
+        assertEquals(0L, realTomorrowStatus.simliUsedSecondsToday)
         assertFalse(realTomorrowStatus.isExhausted)
     }
 }

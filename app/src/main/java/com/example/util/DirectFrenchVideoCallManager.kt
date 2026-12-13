@@ -94,6 +94,7 @@ class DirectFrenchVideoCallManager(
 
     private val isActiveCall = AtomicBoolean(false)
     private val isVideoMode = AtomicBoolean(true)
+    private val useMaleFallbackAvatar = AtomicBoolean(false)
     private val isMuted = AtomicBoolean(false)
     private val forceCommitTurn = AtomicBoolean(false)
     private val turnGeneration = AtomicLong(0L)
@@ -163,6 +164,10 @@ class DirectFrenchVideoCallManager(
         try {
             scope.cancel()
         } catch (_: Throwable) {}
+    }
+
+    fun setMaleFallbackAvatar(enabled: Boolean) {
+        useMaleFallbackAvatar.set(enabled)
     }
 
     fun setMuted(muted: Boolean) {
@@ -474,10 +479,11 @@ class DirectFrenchVideoCallManager(
             }
 
             val videoModeActive = isVideoMode.get()
+            val isSaraPersona = videoModeActive && !useMaleFallbackAvatar.get()
             val effectiveFrame = if (videoModeActive) cameraJpeg else null
             val dateStr = SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRENCH).format(Date())
             val systemPrompt = buildString {
-                if (videoModeActive) {
+                if (isSaraPersona) {
                     append("Tu es Sara, une jeune femme chaleureuse, vive et naturelle de Sam AI (créé par Abdoul Mohamine Sawadogo, un jeune Burkinabè). Utilise toujours les accords féminins. Nous sommes le $dateStr (décembre 2026).\n")
                 } else {
                     append("Tu es Sam AI, un jeune homme chaleureux, vif et naturel (créé par Abdoul Mohamine Sawadogo, un jeune Burkinabè). Utilise toujours les accords masculins. Nous sommes le $dateStr (décembre 2026).\n")
@@ -575,7 +581,7 @@ class DirectFrenchVideoCallManager(
                         }
                     )
                 )
-                val speakerPersona = if (videoModeActive) "Sara de Sam AI" else "Sam AI"
+                val speakerPersona = if (videoModeActive && !useMaleFallbackAvatar.get()) "Sara de Sam AI" else "Sam AI"
                 val searchReply = streamBestModelResponse(
                     apiKey = apiKey,
                     contents = listOf(DirectContentInput(role = "user", parts = searchParts)),
@@ -737,7 +743,7 @@ class DirectFrenchVideoCallManager(
     ) {
         if (!isStillValid()) return
         val routeToSimli = videoModeActive && simliManager.isStreamingAudioReady()
-        val voiceName = if (videoModeActive) "Aoede" else "Puck"
+        val voiceName = if (videoModeActive && !useMaleFallbackAvatar.get()) "Aoede" else "Puck"
         _callState.value = VoiceCallState.SAM_SPEAKING
 
         ttsManager.speakWithCallback(

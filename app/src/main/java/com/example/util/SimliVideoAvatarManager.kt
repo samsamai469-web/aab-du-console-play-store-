@@ -42,7 +42,6 @@ import okio.ByteString.Companion.toByteString
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
-import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
@@ -55,6 +54,7 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SoftwareVideoDecoderFactory
+import org.webrtc.SoftwareVideoEncoderFactory
 import org.webrtc.VideoCodecInfo
 import org.webrtc.VideoDecoder
 import org.webrtc.VideoDecoderFactory
@@ -63,6 +63,7 @@ import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.net.URLEncoder
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
@@ -403,6 +404,8 @@ class SimliVideoAvatarManager(context: Context) {
     private var connectJob: Job? = null
     private var reconnectJob: Job? = null
 
+    private val webrtcTeardownExecutor = Executors.newSingleThreadExecutor()
+
     private var eglBase: EglBase? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
     private var peerConnectionFactory: PeerConnectionFactory? = null
@@ -597,10 +600,12 @@ class SimliVideoAvatarManager(context: Context) {
             } catch (t: Throwable) {
                 Log.w(TAG, "Connexion Simli échouée : ${t.message}", t)
                 if (isActive.get()) {
-                    if (isSimliKeyFailoverEligible(t)) {
-                        _errorNotice.value = "Quota vidéo Simli épuisé • Voix active"
+                    val quotaFailure = isSimliKeyFailoverEligible(t)
+                    if (quotaFailure) {
+                        _errorNotice.value = null
+                        _state.value = SimliAvatarState.ERROR
                     }
-                    scheduleAutoReconnect("Connexion initiale Simli échouée : ${t.message}")
+                    scheduleAutoReconnect("Connexion initiale Simli échouée : ${t.message}", preferErrorUi = quotaFailure)
                 }
             }
         }
@@ -646,7 +651,7 @@ class SimliVideoAvatarManager(context: Context) {
         }
     }
 
-    private fun scheduleAutoReconnect(reason: String) {
+    private fun scheduleAutoReconnect(reason: String, preferErrorUi: Boolean = false) {
         if (!isActive.get()) return
         if (!isReconnecting.compareAndSet(false, true)) return
 
@@ -666,9 +671,27 @@ class SimliVideoAvatarManager(context: Context) {
                 }
 
                 reconnectAttempts++
+                if (preferErrorUi || reconnectAttempts > 2 && !hasFirstVideoFrame.get()) {
+                    _errorNotice.value = null
+                    _state.value = SimliAvatarState.ERROR
+                    cleanupConnectionOnly()
+                    if (preferErrorUi) {
+                        delay(15_000L)
+                    } else {
+                        delay(computeSimliReconnectDelayMs(reconnectAttempts))
+                    }
+                    if (!isActive.get()) return@launch
+                    val candidateKeys = ApiKeyManager.getOrderedSimliCandidateKeys(context = appContext)
+                    if (candidateKeys.isEmpty()) {
+                        _state.value = SimliAvatarState.KEY_MISSING
+                        return@launch
+                    }
+                    connectInternal(activeFaceId)
+                    return@launch
+                }
                 if (reconnectAttempts > 6) {
-                    Log.w(TAG, "Tentatives rapides Simli épuisées ($reason) -> reprise douce en arrière-plan")
-                    _errorNotice.value = "Flux vidéo Simli ralenti par le réseau • Reprise automatique..."
+                    Log.w(TAG, "Tentatives rapides Simli épuisées ($reason) -> bascule avatar de secours")
+                    _errorNotice.value = null
                     _state.value = SimliAvatarState.ERROR
                     cleanupConnectionOnly()
                     reconnectAttempts = 3
@@ -697,7 +720,8 @@ class SimliVideoAvatarManager(context: Context) {
             } catch (t: Throwable) {
                 Log.w(TAG, "Tentative reconnexion Simli échouée : ${t.message}")
                 if (isSimliKeyFailoverEligible(t)) {
-                    _errorNotice.value = "Quota vidéo Simli épuisé • Voix active"
+                    _errorNotice.value = null
+                    _state.value = SimliAvatarState.ERROR
                     retryDelayOverrideMs = 15_000L
                 }
                 retryNeeded = isActive.get()
@@ -1204,7 +1228,7 @@ class SimliVideoAvatarManager(context: Context) {
                 peerConnectionFactory = PeerConnectionFactory.builder()
                     .setAudioDeviceModule(audioDeviceModule)
                     .setVideoDecoderFactory(SoftwareFirstVideoDecoderFactory(eglCtx))
-                    .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
+                    .setVideoEncoderFactory(SoftwareVideoEncoderFactory())
                     .createPeerConnectionFactory()
             }
         }
@@ -1374,7 +1398,7 @@ class SimliVideoAvatarManager(context: Context) {
         } catch (_: Throwable) {}
     }
 
-    private fun cleanupConnectionOnly() {
+    private fun cleanupConnectionOnly(asyncDispose: Boolean = false) {
         mediaWatchdogJob?.cancel()
         mediaWatchdogJob = null
         streamHealthWatchdogJob?.cancel()
@@ -1395,11 +1419,23 @@ class SimliVideoAvatarManager(context: Context) {
         try { probedVideoTrack?.removeSink(frameProbeSink) } catch (_: Throwable) {}
         probedVideoTrack = null
         _remoteVideoTrack.value = null
-        try { webSocket?.close(1000, "Closed") } catch (_: Throwable) {}
+        val wsToClose = webSocket
         webSocket = null
-        try { peerConnection?.close() } catch (_: Throwable) {}
-        try { peerConnection?.dispose() } catch (_: Throwable) {}
+        val pcToClose = peerConnection
         peerConnection = null
+        if (wsToClose != null || pcToClose != null) {
+            if (asyncDispose) {
+                webrtcTeardownExecutor.execute {
+                    try { wsToClose?.close(1000, "Closed") } catch (_: Throwable) {}
+                    try { pcToClose?.close() } catch (_: Throwable) {}
+                    try { pcToClose?.dispose() } catch (_: Throwable) {}
+                }
+            } else {
+                try { wsToClose?.close(1000, "Closed") } catch (_: Throwable) {}
+                try { pcToClose?.close() } catch (_: Throwable) {}
+                try { pcToClose?.dispose() } catch (_: Throwable) {}
+            }
+        }
     }
 
     fun stop() {
@@ -1409,18 +1445,36 @@ class SimliVideoAvatarManager(context: Context) {
         reconnectJob = null
         connectJob?.cancel()
         connectJob = null
-        cleanupConnectionOnly()
+        cleanupConnectionOnly(asyncDispose = true)
         _state.value = SimliAvatarState.IDLE
         try { scope.cancel() } catch (_: Throwable) {}
     }
 
     fun release() {
-        stop()
-        try { peerConnectionFactory?.dispose() } catch (_: Throwable) {}
-        peerConnectionFactory = null
-        try { audioDeviceModule?.release() } catch (_: Throwable) {}
-        audioDeviceModule = null
-        try { eglBase?.release() } catch (_: Throwable) {}
-        eglBase = null
+        isActive.set(false)
+        isReconnecting.set(false)
+        reconnectJob?.cancel()
+        reconnectJob = null
+        connectJob?.cancel()
+        connectJob = null
+        cleanupConnectionOnly(asyncDispose = true)
+        _state.value = SimliAvatarState.IDLE
+        try { scope.cancel() } catch (_: Throwable) {}
+        val factoryToDispose: PeerConnectionFactory?
+        val admToRelease: JavaAudioDeviceModule?
+        val eglToRelease: EglBase?
+        synchronized(webrtcInitLock) {
+            factoryToDispose = peerConnectionFactory
+            peerConnectionFactory = null
+            admToRelease = audioDeviceModule
+            audioDeviceModule = null
+            eglToRelease = eglBase
+            eglBase = null
+        }
+        webrtcTeardownExecutor.execute {
+            try { factoryToDispose?.dispose() } catch (_: Throwable) {}
+            try { admToRelease?.release() } catch (_: Throwable) {}
+            try { eglToRelease?.release() } catch (_: Throwable) {}
+        }
     }
 }

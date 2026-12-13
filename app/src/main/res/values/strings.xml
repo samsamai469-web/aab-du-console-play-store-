@@ -26,6 +26,8 @@
     <string name="video_call_enable_camera">Activer la caméra</string>
     <string name="video_call_simli_connecting">Connexion avatar vidéo en direct...</string>
     <string name="video_call_simli_live">Sara en direct</string>
+    <string name="video_call_fallback_avatar_live">Sam AI en direct</string>
+    <string name="video_call_fallback_avatar_pip">Sam AI</string>
     <string name="video_call_simli_key_needed">Ajoutez SIMLI_API_KEY dans Secrets pour activer l\'avatar vidéo en direct.</string>
     <string name="video_call_btn_mic">Micro</string>
     <string name="video_call_btn_camera">Caméra</string>
@@ -33,6 +35,7 @@
     <string name="video_call_btn_torch">Torche</string>
     <string name="video_call_btn_speak">Parler</string>
     <string name="video_call_quota_reached_title">Crédits d\'appel vidéo atteints</string>
-    <string name="video_call_quota_reached_message">Vous avez atteint vos crédits d\'appel vidéo pour aujourd\'hui. Ils seront réinitialisés demain à 00h00.</string>
+    <string name="video_call_quota_reached_message">Vous avez atteint vos 30 minutes d\'appel vidéo pour aujourd\'hui. Elles seront réinitialisées demain à 00h00.</string>
     <string name="video_call_quota_reached_ok">Compris</string>
+    <string name="video_call_simli_switched_notice">5 min écoulées • Passage sur Sam AI (%1$d min restantes)</string>
 </resources>
