@@ -686,23 +686,27 @@ class SamAiViewModel(
     }
 
     fun unlockAdminAsCreator(): Pair<Boolean, String> {
-        val auth = try {
-            com.google.firebase.auth.FirebaseAuth.getInstance()
+        val profile = _userProfile.value
+        val isProfileCreator = profile.isLoggedIn && SecurityUtils.isSuperAdminEmail(profile.email)
+
+        val currentUser = try {
+            com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
         } catch (_: Throwable) {
             null
         }
-        val currentUser = auth?.currentUser
-        val currentEmail = currentUser?.email?.trim()?.lowercase().orEmpty()
-        val isVerified = currentUser?.isEmailVerified == true || currentUser?.providerData?.any { it.providerId == "google.com" } == true
+        val fbEmail = currentUser?.email?.trim()?.lowercase().orEmpty()
+        val isFirebaseCreator = currentUser != null && SecurityUtils.isSuperAdminEmail(fbEmail)
 
-        if (currentUser == null || !SecurityUtils.isSuperAdminEmail(currentEmail) || !isVerified) {
-            auditLog("ADMIN_CREATOR_DIRECT_UNLOCK_DENIED", "WARN", "Tentative d'accès créateur sans compte Google créateur vérifié ($currentEmail).")
-            return Pair(false, "Accès refusé : Vous devez être connecté avec le compte Google officiel du créateur (${SecurityUtils.PRIMARY_ADMIN_EMAIL}).")
+        if (!isProfileCreator && !isFirebaseCreator) {
+            val shownEmail = profile.email.ifBlank { fbEmail }
+            auditLog("ADMIN_CREATOR_DIRECT_UNLOCK_DENIED", "WARN", "Tentative d'accès créateur sans compte administrateur ($shownEmail).")
+            return Pair(false, "Accès refusé : Connectez-vous avec le compte administrateur (${SecurityUtils.PRIMARY_ADMIN_EMAIL}).")
         }
-        val token = SecurityUtils.generateAdminToken(SecurityUtils.PRIMARY_ADMIN_EMAIL)
+        val adminEmail = (if (isProfileCreator) profile.email else fbEmail).ifBlank { SecurityUtils.PRIMARY_ADMIN_EMAIL }
+        val token = SecurityUtils.generateAdminToken(adminEmail)
         _adminAuthToken.value = token
         authSessionManager?.saveAdminToken(token)
-        auditLog("ADMIN_CREATOR_DIRECT_UNLOCK", "INFO", "Déverrouillage direct de l'espace créateur validé pour $currentEmail.")
+        auditLog("ADMIN_CREATOR_DIRECT_UNLOCK", "INFO", "Déverrouillage direct de l'espace créateur validé pour $adminEmail.")
         return Pair(true, "Accès créateur validé avec succès.")
     }
 
@@ -3674,6 +3678,7 @@ class SamAiViewModel(
         targetUri: String = "sam-ai://notifications",
         onComplete: (Boolean, String) -> Unit
     ) {
+        refreshAdminSessionIfEligible()
         if (!SecurityUtils.verifyAdminToken(_adminAuthToken.value)) {
             com.example.util.TechnicalErrorTracker.record(
                 source = "Diffusion",
@@ -3691,7 +3696,8 @@ class SamAiViewModel(
                 title = title,
                 message = message,
                 category = category,
-                targetUri = targetUri
+                targetUri = targetUri,
+                allowAuthenticatedAdminSession = true
             )
             _isPublishingAnnouncement.value = false
             result.fold(
@@ -3719,6 +3725,7 @@ class SamAiViewModel(
         announcementId: String,
         onComplete: (Boolean, String) -> Unit
     ) {
+        refreshAdminSessionIfEligible()
         if (!SecurityUtils.verifyAdminToken(_adminAuthToken.value)) {
             com.example.util.TechnicalErrorTracker.record(
                 source = "Suppression message",

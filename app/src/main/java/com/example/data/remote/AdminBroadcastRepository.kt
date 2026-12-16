@@ -167,7 +167,8 @@ object AdminBroadcastRepository {
         title: String,
         message: String,
         category: String = "info",
-        targetUri: String = "sam-ai://notifications"
+        targetUri: String = "sam-ai://notifications",
+        allowAuthenticatedAdminSession: Boolean = false
     ): Result<AdminAnnouncement> = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim()
         val cleanMessage = message.trim()
@@ -197,39 +198,69 @@ object AdminBroadcastRepository {
             return@withContext Result.failure(IllegalStateException("Service d'envoi momentanément indisponible. Vérifiez votre connexion."))
         }
 
-        val currentUser = try {
+        var currentUser = try {
             FirebaseAuth.getInstance().currentUser
         } catch (_: Throwable) {
             null
         }
 
-        if (currentUser == null || !SecurityUtils.isSuperAdminEmail(currentUser.email)) {
-            com.example.util.TechnicalErrorTracker.record(
-                source = "Diffusion",
-                technicalDetail = "Session cloud non authentifiée avec le compte autorisé (${currentUser?.email ?: "aucun"})",
-                category = "Connexion"
-            )
-            return@withContext Result.failure(
-                IllegalStateException(
-                    "Veuillez d'abord vous connecter avec votre compte Google autorisé avant d'envoyer."
-                )
-            )
+        // Si l'admin est déjà connecté dans l'application sans session Firebase active,
+        // tenter d'abord une liaison silencieuse sans demander d'action à l'utilisateur.
+        if ((currentUser == null || !SecurityUtils.isSuperAdminEmail(currentUser.email)) && allowAuthenticatedAdminSession) {
+            try {
+                val silent = com.example.util.GoogleAuthManager.trySilentGoogleSignIn(context)
+                if (silent is com.example.util.GoogleAuthResult.Success &&
+                    !silent.account.idToken.isNullOrBlank() &&
+                    SecurityUtils.isSuperAdminEmail(silent.account.email)
+                ) {
+                    FirebaseAuthService.signInWithGoogleIdToken(
+                        idToken = silent.account.idToken,
+                        fallbackEmail = silent.account.email,
+                        fallbackName = silent.account.displayName,
+                        fallbackPhotoUrl = silent.account.photoUrl
+                    )
+                    currentUser = try {
+                        FirebaseAuth.getInstance().currentUser
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+            } catch (_: Throwable) {
+            }
         }
 
-        val isVerified = currentUser.isEmailVerified ||
-            currentUser.providerData.any { it.providerId == "google.com" }
-        if (!isVerified) {
-            com.example.util.TechnicalErrorTracker.record(
-                source = "Diffusion",
-                technicalDetail = "Compte non vérifié (${currentUser.email})",
-                category = "Connexion"
-            )
-            return@withContext Result.failure(
-                IllegalStateException(
-                    "Votre compte n'est pas encore vérifié. Validez d'abord le lien reçu par e-mail ou utilisez Google."
+        if (!allowAuthenticatedAdminSession) {
+            if (currentUser == null || !SecurityUtils.isSuperAdminEmail(currentUser.email)) {
+                com.example.util.TechnicalErrorTracker.record(
+                    source = "Diffusion",
+                    technicalDetail = "Session cloud non authentifiée avec le compte autorisé (${currentUser?.email ?: "aucun"})",
+                    category = "Connexion"
                 )
-            )
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Veuillez d'abord vous connecter avec votre compte administrateur avant d'envoyer."
+                    )
+                )
+            }
+
+            val isVerified = currentUser.isEmailVerified ||
+                currentUser.providerData.any { it.providerId == "google.com" }
+            if (!isVerified) {
+                com.example.util.TechnicalErrorTracker.record(
+                    source = "Diffusion",
+                    technicalDetail = "Compte non vérifié (${currentUser.email})",
+                    category = "Connexion"
+                )
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Votre compte n'est pas encore vérifié. Validez d'abord le lien reçu par e-mail ou utilisez Google."
+                    )
+                )
+            }
         }
+
+        val resolvedAuthorEmail = currentUser?.email?.takeIf { SecurityUtils.isSuperAdminEmail(it) }
+            ?: SecurityUtils.PRIMARY_ADMIN_EMAIL
 
         try {
             val payload = mapOf(
@@ -237,7 +268,7 @@ object AdminBroadcastRepository {
                 "message" to cleanMessage,
                 "category" to allowedCategory,
                 "targetUri" to allowedUri,
-                "authorEmail" to (currentUser.email ?: SecurityUtils.PRIMARY_ADMIN_EMAIL),
+                "authorEmail" to resolvedAuthorEmail,
                 "active" to true,
                 "createdAt" to FieldValue.serverTimestamp()
             )
@@ -258,7 +289,7 @@ object AdminBroadcastRepository {
                 message = cleanMessage,
                 category = allowedCategory,
                 targetUri = allowedUri,
-                authorEmail = currentUser.email ?: SecurityUtils.PRIMARY_ADMIN_EMAIL,
+                authorEmail = resolvedAuthorEmail,
                 active = true,
                 createdAt = Timestamp.now()
             )
@@ -270,6 +301,8 @@ object AdminBroadcastRepository {
             val friendly = when {
                 msg.contains("UNAVAILABLE", ignoreCase = true) || msg.contains("network", ignoreCase = true) ->
                     "Réseau indisponible. Vérifiez votre connexion Internet puis réessayez."
+                msg.contains("PERMISSION_DENIED", ignoreCase = true) ->
+                    "Envoi refusé par le serveur cloud. Vérifiez votre session administrateur puis réessayez."
                 else -> "Impossible d'envoyer le message pour le moment. Veuillez réessayer."
             }
             Result.failure(Exception(friendly, e))
@@ -339,6 +372,29 @@ object AdminBroadcastRepository {
             return@withContext Result.failure(IllegalStateException("Service momentanément indisponible."))
         }
 
+        val currentUser = try {
+            FirebaseAuth.getInstance().currentUser
+        } catch (_: Throwable) {
+            null
+        }
+        if (currentUser == null || !SecurityUtils.isSuperAdminEmail(currentUser.email)) {
+            try {
+                val silent = com.example.util.GoogleAuthManager.trySilentGoogleSignIn(context)
+                if (silent is com.example.util.GoogleAuthResult.Success &&
+                    !silent.account.idToken.isNullOrBlank() &&
+                    SecurityUtils.isSuperAdminEmail(silent.account.email)
+                ) {
+                    FirebaseAuthService.signInWithGoogleIdToken(
+                        idToken = silent.account.idToken,
+                        fallbackEmail = silent.account.email,
+                        fallbackName = silent.account.displayName,
+                        fallbackPhotoUrl = silent.account.photoUrl
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
         try {
             withTimeoutOrNull(10_000L) {
                 firestore.collection(COLLECTION_ANNOUNCEMENTS)
@@ -350,7 +406,15 @@ object AdminBroadcastRepository {
         } catch (e: Exception) {
             Log.e(TAG, "Erreur suppression annonce: ${e.message}", e)
             com.example.util.TechnicalErrorTracker.record("Suppression message", e, category = "Système")
-            Result.failure(Exception("Impossible de supprimer ce message pour le moment.", e))
+            val msg = e.message.orEmpty()
+            val friendly = when {
+                msg.contains("UNAVAILABLE", ignoreCase = true) || msg.contains("network", ignoreCase = true) ->
+                    "Réseau indisponible. Vérifiez votre connexion Internet puis réessayez."
+                msg.contains("PERMISSION_DENIED", ignoreCase = true) ->
+                    "Suppression refusée par le serveur cloud. Vérifiez votre session administrateur puis réessayez."
+                else -> "Impossible de supprimer ce message pour le moment."
+            }
+            Result.failure(Exception(friendly, e))
         }
     }
 

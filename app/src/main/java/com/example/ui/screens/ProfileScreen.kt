@@ -251,7 +251,9 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                 var passwordInputText by remember { mutableStateOf("") }
                 var isPasswordValidating by remember { mutableStateOf(false) }
 
-                val needsFirebaseCloudReconnect = (isCreatorSession || userProfile.provider == AuthProvider.GOOGLE) && !isFirebaseAdminReady
+                val needsFirebaseCloudReconnect = !isCreatorSession &&
+                    userProfile.provider == AuthProvider.GOOGLE &&
+                    !isFirebaseAdminReady
                 if (needsFirebaseCloudReconnect) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Card(

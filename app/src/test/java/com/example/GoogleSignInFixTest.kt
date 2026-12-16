@@ -175,4 +175,43 @@ class GoogleSignInFixTest {
         sessionManager.clearSession()
         db.close()
     }
+
+    @Test
+    fun `unlockAdminAsCreator succeeds for logged in creator profile without FirebaseAuth`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val apiKeyManager = ApiKeyManager(context)
+        val sessionManager = AuthSessionManager(context)
+        sessionManager.clearSession()
+        val audienceManager = AnonymousAudienceManager(context, db.analyticsDao())
+
+        val vm = SamAiViewModel(
+            aiRepository = AiRepository(db.chatDao(), db.linguisticDao(), apiKeyManager, db.auditDao()),
+            linguisticRepository = LinguisticRepository(db.linguisticDao(), db.auditDao()),
+            progressRepository = ProgressRepository(db.progressDao()),
+            translationRepository = TranslationRepository(db.translationDao(), db.linguisticDao(), db.auditDao()),
+            auditDao = db.auditDao(),
+            authSessionManager = sessionManager,
+            audienceManager = audienceManager
+        )
+
+        val (loginOk, _) = vm.loginWithGoogle(
+            email = "samsamai469@gmail.com",
+            name = "SAM AI"
+        )
+        assertTrue("Creator login should succeed", loginOk)
+
+        // Lock admin console manually, then unlock directly via creator profile
+        vm.logoutAdmin()
+        assertTrue(!vm.isAdminAuthenticated.value)
+
+        val (unlockOk, _) = vm.unlockAdminAsCreator()
+        assertTrue("unlockAdminAsCreator should succeed without FirebaseAuth", unlockOk)
+        assertTrue("Admin should be authenticated after unlock", vm.isAdminAuthenticated.value)
+
+        sessionManager.clearSession()
+        db.close()
+    }
 }

@@ -650,7 +650,7 @@ object FirebaseAuthService {
                 name = cleanName,
                 role = if (cleanEmail.equals(ADMIN_EMAIL, ignoreCase = true)) "admin" else "user",
                 provider = AuthProvider.EMAIL,
-                isCloudSynced = true
+                isCloudSynced = auth?.currentUser != null
             )
             Result.success(profile)
         }
@@ -739,7 +739,7 @@ object FirebaseAuthService {
                             name = storedName,
                             role = if (isSuperAdmin) "admin" else "user",
                             provider = AuthProvider.EMAIL,
-                            isCloudSynced = true
+                            isCloudSynced = auth?.currentUser != null
                         )
                         return@withContext Result.success(profile)
                     } else {

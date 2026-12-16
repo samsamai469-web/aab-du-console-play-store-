@@ -127,7 +127,9 @@ fun AdminBroadcastTab(
         }
     }
 
-    val isFirebaseAdmin = firebaseAuthState.isReadyForCloudBroadcast
+    val isAdminTokenValid by viewModel.isAdminAuthenticated.collectAsState()
+    val isAppCreatorLoggedIn = userProfile.isLoggedIn && SecurityUtils.isSuperAdminEmail(userProfile.email)
+    val isFirebaseAdmin = isAdminTokenValid || isAppCreatorLoggedIn || firebaseAuthState.isReadyForCloudBroadcast
     val currentFirebaseEmail = firebaseAuthState.email
     val isFcmSubscribed = remember(announcements, firebaseAuthState) {
         AdminBroadcastRepository.isFcmTopicSubscribed(context)
@@ -161,7 +163,7 @@ fun AdminBroadcastTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Statut de connexion Cloud Admin & FCM
+        // 1. Statut de connexion Admin & FCM
         item {
             val bannerContainerColor = if (isFirebaseAdmin) {
                 MaterialTheme.colorScheme.primaryContainer
@@ -198,9 +200,9 @@ fun AdminBroadcastTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (isFirebaseAdmin) {
-                                    "Diffusion Push Cloud prête (${SecurityUtils.PRIMARY_ADMIN_EMAIL})"
+                                    "Diffusion Push prête (${SecurityUtils.PRIMARY_ADMIN_EMAIL})"
                                 } else {
-                                    "Session Google Créateur requise pour envoyer"
+                                    "Connexion Administrateur requise pour envoyer"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
@@ -211,19 +213,13 @@ fun AdminBroadcastTab(
                                 text = when {
                                     isFirebaseAdmin -> {
                                         val topicTxt = if (isFcmSubscribed) "Topic FCM 'all_users' actif" else "Abonnement FCM prêt"
-                                        "$topicTxt • Livraison même appli fermée + synchronisation arrière-plan"
-                                    }
-                                    firebaseAuthState.isSignedIn && firebaseAuthState.isCreatorEmail && !firebaseAuthState.isVerified -> {
-                                        "Compte ${currentFirebaseEmail} connecté par email mais non vérifié dans Firebase. Connectez-vous via Google ci-dessous."
+                                        "$topicTxt • Session administrateur active"
                                     }
                                     firebaseAuthState.isSignedIn && !firebaseAuthState.isCreatorEmail -> {
-                                        "Connecté dans Firebase avec ${currentFirebaseEmail ?: "un autre compte"}. Utilisez ${SecurityUtils.PRIMARY_ADMIN_EMAIL}."
-                                    }
-                                    userProfile.isLoggedIn && SecurityUtils.isSuperAdminEmail(userProfile.email) -> {
-                                        "Profil local actif (${userProfile.email}), mais aucune session Cloud Firebase. Validez votre compte Google ci-dessous."
+                                        "Connecté avec ${currentFirebaseEmail ?: "un autre compte"}. Utilisez ${SecurityUtils.PRIMARY_ADMIN_EMAIL}."
                                     }
                                     else -> {
-                                        "Aucun compte Google connecté dans Firebase. Connectez ${SecurityUtils.PRIMARY_ADMIN_EMAIL} ci-dessous."
+                                        "Connectez le compte administrateur ${SecurityUtils.PRIMARY_ADMIN_EMAIL} pour diffuser."
                                     }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
