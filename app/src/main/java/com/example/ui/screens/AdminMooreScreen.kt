@@ -313,7 +313,7 @@ fun AdminMooreScreen(viewModel: SamAiViewModel, navController: NavController) {
                     Tab(
                         selected = currentTab == 1,
                         onClick = { currentTab = 1 },
-                        text = { Text("Messages Push", maxLines = 1) },
+                        text = { Text("Annonces", maxLines = 1) },
                         icon = { Icon(Icons.Default.Campaign, contentDescription = null) }
                     )
                     Tab(

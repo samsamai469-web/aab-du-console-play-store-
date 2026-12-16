@@ -153,15 +153,12 @@ class MainActivity : ComponentActivity() {
       }
     } catch (_: Throwable) {}
 
-    // 3. Gestion sécurisée des notifications, canal admin et abonnement push global FCM (all_users)
+    // 3. Gestion sécurisée des notifications locales intelligentes et annonces en arrière-plan
     try {
-      SmartNotificationManager.ensureAdminBroadcastChannel(this)
-      com.example.data.remote.AdminBroadcastRepository.subscribeToBroadcastTopic(this)
       if (SmartNotificationManager.isNotificationsEnabled(this)) {
         SmartNotificationManager.scheduleSmartNotifications(this)
-      } else {
-        com.example.util.AnnouncementWatcherWorker.schedule(this)
       }
+      com.example.util.RemoteAnnouncementWatcherWorker.schedule(this)
     } catch (_: Throwable) {}
 
     // 4. Pare-feu d'interface utilisateur : setContent est TOUJOURS appelé
@@ -258,16 +255,27 @@ class MainActivity : ComponentActivity() {
   private fun handleIntent(intent: Intent?) {
       if (intent == null) return
       try {
-          // Si l'utilisateur ouvre l'app en cliquant sur une notification push FCM envoyée en arrière-plan
-          val fcmTargetUri = intent.getStringExtra("targetUri")
-              ?: intent.getStringExtra("admin_announcement_uri")
-          if (!fcmTargetUri.isNullOrBlank() && fcmTargetUri.startsWith("sam-ai://") && intent.data == null) {
-              intent.data = Uri.parse(fcmTargetUri)
-          }
-
           val data: Uri? = intent.data
           if (data != null) {
               val uriString = data.toString()
+
+              // Navigation directe depuis une notification d'annonce globale Sam AI
+              if (uriString == "sam-ai://announcement") {
+                  val idExtra = intent.getIntExtra(
+                      com.example.util.RemoteAnnouncementWatcherWorker.EXTRA_ANNOUNCEMENT_ID,
+                      0
+                  )
+                  if (idExtra > 0) {
+                      com.example.data.remote.RemoteAnnouncementManager.saveLastSeenId(this, idExtra)
+                  }
+                  val linkExtra = intent.getStringExtra(
+                      com.example.util.RemoteAnnouncementWatcherWorker.EXTRA_ANNOUNCEMENT_LINK
+                  ).orEmpty()
+                  if (linkExtra.isNotBlank()) {
+                      com.example.data.remote.RemoteAnnouncementManager.openExternalLinkSafely(this, linkExtra)
+                  }
+                  return
+              }
 
               // Navigation directe depuis les notifications push / alertes Sam AI
               if (uriString == "sam-ai://notifications" ||

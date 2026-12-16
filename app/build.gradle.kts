@@ -24,8 +24,8 @@ android {
         applicationId = "com.anvil.samai"
         minSdk = 24
         targetSdk = 36
-        versionCode = 41
-        versionName = "1.0.42"
+        versionCode = 47
+        versionName = "1.0.48"
 
         testInstrumentationRunner =
             "androidx.test.runner.AndroidJUnitRunner"
@@ -90,6 +90,18 @@ android {
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
         buildConfigField("String", "ENV_SIMLI_BACKUP_API_KEYS", "\"$envSimliBackupKeys\"")
+
+        val envAnnouncementUrl = (
+            providers.environmentVariable("ANNOUNCEMENT_URL").orNull
+                ?: providers.gradleProperty("ANNOUNCEMENT_URL").orNull
+                ?: ""
+            )
+            .trim()
+            .removeSurrounding("\"")
+            .removeSurrounding("'")
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "ENV_ANNOUNCEMENT_URL", "\"$envAnnouncementUrl\"")
     }
 
     // ==========================================
@@ -279,7 +291,7 @@ dependencies {
     // Firebase (Auth, Firestore, Messaging, Storage, Functions)
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
-    implementation(libs.firebase.messaging)
+    // implementation(libs.firebase.messaging) // Supprimé : remplacé par RemoteAnnouncementManager via GitHub Pages
     // implementation(libs.firebase.ai) // Remplacé par l'API directe Google Gemini (GEMINI_API_KEY)
     // implementation(libs.firebase.appcheck)
     // implementation(libs.firebase.appcheck.recaptcha)

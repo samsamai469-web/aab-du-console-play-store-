@@ -71,7 +71,6 @@ fun MainScreen(viewModel: SamAiViewModel, ttsManager: TtsManager) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
     val appLanguage by viewModel.appLanguage.collectAsState()
-    val unreadAnnouncement by viewModel.unreadAnnouncement.collectAsState()
     val pendingDeepLinkUri by viewModel.pendingDeepLinkUri.collectAsState()
     val isSamAiModalOpen by viewModel.isSamAiModalOpen.collectAsState()
     val samAiInitialQuestion by viewModel.samAiInitialQuestion.collectAsState()
@@ -82,7 +81,7 @@ fun MainScreen(viewModel: SamAiViewModel, ttsManager: TtsManager) {
     val currentUserId by viewModel.currentUserId.collectAsState()
 
     LaunchedEffect(Unit) {
-        viewModel.refreshAnnouncements(context)
+        viewModel.checkRemoteAnnouncement(context)
     }
 
     LaunchedEffect(currentUserId) {
@@ -351,53 +350,6 @@ fun MainScreen(viewModel: SamAiViewModel, ttsManager: TtsManager) {
                 composable<Screen.About> { AboutScreen(viewModel, navController) }
                 composable<Screen.AdminMoore> { AdminMooreScreen(viewModel, navController) }
             }
-        }
-
-        val currentUnread = unreadAnnouncement
-        if (currentUnread != null) {
-            AlertDialog(
-                onDismissRequest = {
-                    viewModel.dismissUnreadAnnouncement(context, currentUnread.id)
-                },
-                title = {
-                    val prefix = when (currentUnread.category.lowercase()) {
-                        "important", "urgent" -> "🚨 "
-                        "update", "mise_a_jour" -> "🆕 "
-                        else -> "📢 "
-                    }
-                    Text(
-                        text = "$prefix${currentUnread.title}",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                },
-                text = {
-                    Text(
-                        text = currentUnread.message,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            viewModel.dismissUnreadAnnouncement(context, currentUnread.id)
-                        }
-                    ) {
-                        Text("Compris")
-                    }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = {
-                            viewModel.dismissUnreadAnnouncement(context, currentUnread.id)
-                            navController.navigate(Screen.Notifications) {
-                                launchSingleTop = true
-                            }
-                        }
-                    ) {
-                        Text("Voir les annonces")
-                    }
-                }
-            )
         }
 
         if (isSamAiModalOpen || isBackgroundVoiceCallActive) {
