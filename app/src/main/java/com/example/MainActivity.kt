@@ -335,6 +335,9 @@ class MainActivity : ComponentActivity() {
       try {
           viewModel.refreshSessionOnResume(this)
       } catch (_: Throwable) {}
+      try {
+          viewModel.checkRemoteAnnouncement(this)
+      } catch (_: Throwable) {}
   }
 
   override fun onStop() {

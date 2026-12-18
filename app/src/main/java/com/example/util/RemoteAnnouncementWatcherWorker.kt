@@ -48,6 +48,8 @@ class RemoteAnnouncementWatcherWorker(
         const val EXTRA_ANNOUNCEMENT_ID = "extra_announcement_id"
         const val EXTRA_ANNOUNCEMENT_LINK = "extra_announcement_link"
 
+        private val lastForegroundCheckMs = java.util.concurrent.atomic.AtomicLong(0L)
+
         fun schedule(context: Context) {
             try {
                 val constraints = Constraints.Builder()
@@ -55,8 +57,7 @@ class RemoteAnnouncementWatcherWorker(
                     .build()
 
                 val request = PeriodicWorkRequestBuilder<RemoteAnnouncementWatcherWorker>(
-                    15, TimeUnit.MINUTES,
-                    5, TimeUnit.MINUTES
+                    15, TimeUnit.MINUTES
                 )
                     .setConstraints(constraints)
                     .build()
@@ -78,8 +79,15 @@ class RemoteAnnouncementWatcherWorker(
             }
         }
 
-        suspend fun checkAndNotifyNow(context: Context) {
+        suspend fun checkAndNotifyNow(context: Context, forceCheck: Boolean = false) {
             try {
+                val now = System.currentTimeMillis()
+                val prev = lastForegroundCheckMs.get()
+                if (!forceCheck && (now - prev) < 20_000L) {
+                    return
+                }
+                lastForegroundCheckMs.set(now)
+
                 val appCtx = context.applicationContext
                 if (!SmartNotificationManager.areSystemNotificationsEnabled(appCtx)) {
                     return
@@ -187,7 +195,7 @@ class RemoteAnnouncementWatcherWorker(
     }
 
     override suspend fun doWork(): Result {
-        checkAndNotifyNow(context)
+        checkAndNotifyNow(context, forceCheck = true)
         return Result.success()
     }
 }

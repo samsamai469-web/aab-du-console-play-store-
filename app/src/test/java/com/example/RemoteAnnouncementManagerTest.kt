@@ -137,4 +137,23 @@ class RemoteAnnouncementManagerTest {
         RemoteAnnouncementManager.saveLastSeenId(context, 11)
         assertFalse(RemoteAnnouncementManager.shouldNotifyInBackground(context, newer))
     }
+
+    @Test
+    fun `daily chat starter prompt rotates every 24 hours`() {
+        val day0 = com.example.ui.components.SamAiDailyStarterPrompts.getPromptForTimestamp(0L)
+        val day1 = com.example.ui.components.SamAiDailyStarterPrompts.getPromptForTimestamp(
+            com.example.ui.components.SamAiDailyStarterPrompts.DAY_MILLIS
+        )
+        assertTrue(day0.promptText.isNotBlank())
+        assertTrue(day1.promptText.isNotBlank())
+        assertTrue(day0.promptText != day1.promptText)
+    }
+
+    @Test
+    fun `time based greeting matches device clock hours`() {
+        assertEquals("Bonjour !", com.example.ui.components.SamAiDailyStarterPrompts.getTimeBasedGreeting(8))
+        assertEquals("Bon après-midi !", com.example.ui.components.SamAiDailyStarterPrompts.getTimeBasedGreeting(14))
+        assertEquals("Bonsoir !", com.example.ui.components.SamAiDailyStarterPrompts.getTimeBasedGreeting(21))
+        assertEquals("Bonsoir !", com.example.ui.components.SamAiDailyStarterPrompts.getTimeBasedGreeting(2))
+    }
 }

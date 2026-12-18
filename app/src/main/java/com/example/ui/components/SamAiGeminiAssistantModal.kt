@@ -973,33 +973,14 @@ fun SamAiGeminiAssistantModal(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
+                            Image(
+                                painter = painterResource(id = R.drawable.sam_ai_chat_logo),
+                                contentDescription = "SAM AI",
+                                contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(0xFF1E88E5), Color(0xFF00897B), Color(0xFFFFB300))
-                                        )
-                                    )
-                                    .padding(2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surface),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.AutoAwesome,
-                                        contentDescription = "SAM AI",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
+                            )
 
                             Spacer(modifier = Modifier.width(12.dp))
 
@@ -1129,14 +1110,32 @@ fun SamAiGeminiAssistantModal(
                             hideKeyboard()
                         }
                 ) {
-                    if (!showConversationList) {
-                        // Espace épuré et propre en attente de la première question
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            // Vide et propre : aucune écriture superflue au centre
-                        }
+                    if (!showConversationList && inputText.isBlank() && !isListeningVoice && !isThinking) {
+                        SamAiChatStarterSection(
+                            onStartVideoCall = {
+                                hideKeyboard()
+                                openOrSwitchToVideoCall()
+                            },
+                            onStartVoiceCall = {
+                                hideKeyboard()
+                                val hasPermission = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPermission) {
+                                    beginLiveVoiceCall()
+                                } else {
+                                    liveCallPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            onPromptClick = { promptText ->
+                                hideKeyboard()
+                                inputText = ""
+                                viewModel.askSamAiGemini(userQuestion = promptText)
+                            }
+                        )
+                    } else if (!showConversationList) {
+                        Box(modifier = Modifier.fillMaxSize())
                     } else {
                         // Liste de discussion active (incluant la parole et les réponses vocales en direct)
                         LazyColumn(
@@ -1721,21 +1720,14 @@ fun ChatBubbleItem(
     ) {
         if (!isUser) {
             // Avatar SAM AI
-            Box(
+            Image(
+                painter = painterResource(id = R.drawable.sam_ai_chat_logo),
+                contentDescription = "SAM AI",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF1E88E5))
-                    .padding(2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            )
             Spacer(modifier = Modifier.width(8.dp))
         }
 
@@ -2450,20 +2442,15 @@ fun ThinkingGeminiIndicator() {
         horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
+        Image(
+            painter = painterResource(id = R.drawable.sam_ai_chat_logo),
+            contentDescription = "SAM AI",
+            contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(32.dp)
                 .clip(CircleShape)
-                .background(Color(0xFF1E88E5).copy(alpha = alphaAnim)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.AutoAwesome,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+                .graphicsLayer { alpha = alphaAnim }
+        )
 
         Spacer(modifier = Modifier.width(8.dp))
 
@@ -3425,21 +3412,14 @@ fun LiveVoiceTranscriptBubble(
         verticalAlignment = Alignment.Top
     ) {
         if (!isUser) {
-            Box(
+            Image(
+                painter = painterResource(id = R.drawable.sam_ai_chat_logo),
+                contentDescription = "SAM AI",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF1E88E5))
-                    .padding(2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            )
             Spacer(modifier = Modifier.width(8.dp))
         }
 
