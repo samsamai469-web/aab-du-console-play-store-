@@ -11,7 +11,6 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import com.example.BuildConfig
-import com.example.R
 import com.example.data.local.AuthSessionManager
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -65,7 +64,8 @@ object GoogleAuthManager {
         .build()
 
     /**
-     * Récupère le Client ID Google configuré dans AuthSessionManager ou via google-services.json (default_web_client_id).
+     * Récupère le Client ID Google configuré dans AuthSessionManager, BuildConfig (.env / GitHub Actions)
+     * ou les ressources générées par google-services.json (default_web_client_id).
      */
     fun getGoogleClientId(
         sessionManager: AuthSessionManager? = null,
@@ -78,17 +78,33 @@ object GoogleAuthManager {
         ) {
             return customClientId
         }
+        val fromBuildConfig = try {
+            val field = BuildConfig::class.java.getField("GOOGLE_CLIENT_ID")
+            (field.get(null) as? String)?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        if (fromBuildConfig.isNotBlank() &&
+            !fromBuildConfig.contains("placeholder", ignoreCase = true) &&
+            fromBuildConfig.endsWith(".apps.googleusercontent.com")
+        ) {
+            return fromBuildConfig
+        }
         if (context != null) {
-            val fromRes = try {
-                context.getString(R.string.default_web_client_id).trim()
-            } catch (_: Exception) {
-                ""
-            }
-            if (fromRes.isNotBlank() && fromRes.endsWith(".apps.googleusercontent.com")) {
-                return fromRes
-            }
+            val fromRes = getDefaultWebClientIdFromResources(context)
+            if (fromRes.isNotBlank()) return fromRes
         }
         return ""
+    }
+
+    private fun getDefaultWebClientIdFromResources(context: Context): String {
+        return try {
+            val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+            val fromRes = if (resId != 0) context.getString(resId).trim() else ""
+            if (fromRes.isNotBlank() && fromRes.endsWith(".apps.googleusercontent.com")) fromRes else ""
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     /**
@@ -284,16 +300,9 @@ object GoogleAuthManager {
     }
 
     private fun resolveWebClientId(context: Context, sessionManager: AuthSessionManager? = null): String {
-        return try {
-            val fromRes = context.getString(R.string.default_web_client_id).trim()
-            if (fromRes.isNotBlank() && fromRes.endsWith(".apps.googleusercontent.com")) {
-                fromRes
-            } else {
-                getGoogleClientId(sessionManager, context)
-            }
-        } catch (_: Exception) {
-            getGoogleClientId(sessionManager, context)
-        }
+        val fromRes = getDefaultWebClientIdFromResources(context)
+        if (fromRes.isNotBlank()) return fromRes
+        return getGoogleClientId(sessionManager, context)
     }
 
     private fun parseGoogleIdCredential(credential: androidx.credentials.Credential): GoogleAuthResult {
