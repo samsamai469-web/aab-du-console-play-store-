@@ -223,13 +223,13 @@ fun HomeScreen(
                 icon = {
                     Icon(
                         Icons.Default.AutoAwesome,
-                        contentDescription = "SAM AI Assistant",
+                        contentDescription = "Ouvrir le chat",
                         tint = MaterialTheme.colorScheme.onPrimary
                     )
                 },
                 text = {
                     Text(
-                        text = "SAM AI",
+                        text = "Chat",
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimary
                     )

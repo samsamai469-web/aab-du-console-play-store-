@@ -1,11 +1,6 @@
 package com.example.ui.screens
 
-import android.accounts.AccountManager
-import android.app.Activity
-import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -24,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Translate
@@ -735,66 +731,6 @@ fun SamAiWelcomeAuthSection(
     var googleErrorMessage by remember { mutableStateOf<String?>(null) }
     var resetConfirmationMessage by remember { mutableStateOf<String?>(null) }
 
-    // Sélecteur officiel de compte Google du téléphone Android (ne dépend pas du SHA-1 et renvoie la vraie adresse choisie)
-    val googleAccountPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { activityResult ->
-        isGoogleLoading = false
-        if (activityResult.resultCode == Activity.RESULT_OK) {
-            val selectedEmail = (
-                activityResult.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-                    ?: activityResult.data?.extras?.getString("authAccount")
-                )?.trim()
-                ?.lowercase()
-                .orEmpty()
-
-            val validationErr = com.example.data.remote.FirebaseAuthService.validateGoogleAccountEmail(selectedEmail)
-            if (selectedEmail.isBlank() || validationErr != null) {
-                com.example.util.TechnicalErrorTracker.record(
-                    source = "Sélecteur compte Google",
-                    technicalDetail = "Adresse invalide ou absente après sélection (resultCode=${activityResult.resultCode}, email='$selectedEmail')",
-                    category = "Connexion"
-                )
-                val msg = validationErr ?: "Aucune adresse Google valide n'a été sélectionnée."
-                googleErrorMessage = msg
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            } else if (viewModel != null) {
-                val derivedName = nameInput.trim().takeIf { it.isNotBlank() }
-                    ?: selectedEmail.substringBefore("@")
-                        .replace(".", " ")
-                        .replace("_", " ")
-                        .split(" ")
-                        .filter { it.isNotBlank() }
-                        .joinToString(" ") { part ->
-                            part.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-                        }
-                        .ifBlank { selectedEmail.substringBefore("@") }
-
-                coroutineScope.launch {
-                    isGoogleLoading = true
-                    googleErrorMessage = null
-                    val (ok, msg) = viewModel.loginWithGoogle(
-                        email = selectedEmail,
-                        name = derivedName
-                    )
-                    isGoogleLoading = false
-                    if (ok) {
-                        val toastMsg = if (viewModel.isFirebaseCloudConnected.value) {
-                            msg
-                        } else {
-                            "Profil local activé ($selectedEmail). La validation Cloud se finalisera depuis Profil si besoin."
-                        }
-                        Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
-                        onAuthSuccess()
-                    } else {
-                        googleErrorMessage = msg
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-        }
-    }
-
     val logoOuterSize = if (isCompact) 62.dp else 68.dp
     val logoInnerSize = if (isCompact) 44.dp else 50.dp
     val fieldSpacing = if (isCompact) 8.dp else 10.dp
@@ -1302,12 +1238,7 @@ fun SamAiWelcomeAuthSection(
                                             )
                                             isGoogleLoading = false
                                             if (ok) {
-                                                val toastMsg = if (viewModel.isFirebaseCloudConnected.value) {
-                                                    msg
-                                                } else {
-                                                    "Connecté en local ($googleEmail). Synchronisez le Cloud dans Profil dès que votre réseau est prêt."
-                                                }
-                                                Toast.makeText(context, toastMsg, Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                                 onAuthSuccess()
                                             } else {
                                                 googleErrorMessage = msg
@@ -1319,43 +1250,13 @@ fun SamAiWelcomeAuthSection(
                                         googleErrorMessage = null
                                     }
                                     is com.example.util.GoogleAuthResult.Error -> {
-                                        // Repli sur le sélecteur système si CredentialManager échoue
-                                        try {
-                                            val pickerIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                                AccountManager.newChooseAccountIntent(
-                                                    null,
-                                                    null,
-                                                    arrayOf("com.google"),
-                                                    null,
-                                                    null,
-                                                    null,
-                                                    null
-                                                )
-                                            } else {
-                                                @Suppress("DEPRECATION")
-                                                AccountManager.newChooseAccountIntent(
-                                                    null,
-                                                    null,
-                                                    arrayOf("com.google"),
-                                                    false,
-                                                    null,
-                                                    null,
-                                                    null,
-                                                    null
-                                                )
-                                            }
-                                            googleAccountPickerLauncher.launch(pickerIntent)
-                                        } catch (pickerEx: Throwable) {
-                                            isGoogleLoading = false
-                                            googleErrorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
-                                                source = "Connexion Google (Onboarding)",
-                                                throwable = pickerEx,
-                                                rawMessage = result.message,
-                                                fallback = "Connexion Google indisponible pour le moment. Utilisez votre email ci-dessus."
-                                            )
-                                        }
+                                        isGoogleLoading = false
+                                        googleErrorMessage = result.message
                                     }
                                 }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                isGoogleLoading = false
+                                throw e
                             } catch (t: Throwable) {
                                 isGoogleLoading = false
                                 googleErrorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
@@ -1429,6 +1330,66 @@ fun SamAiWelcomeAuthSection(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (viewModel != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (isGoogleLoading) return@OutlinedButton
+                                val act = with(com.example.util.GoogleAuthManager) { context.findActivity() }
+                                if (act == null) {
+                                    googleErrorMessage = "Impossible d'ouvrir le navigateur Google pour le moment."
+                                    return@OutlinedButton
+                                }
+                                isGoogleLoading = true
+                                googleErrorMessage = null
+                                coroutineScope.launch {
+                                    try {
+                                        val (ok, msg) = viewModel.loginWithGoogleOAuthProvider(act)
+                                        isGoogleLoading = false
+                                        if (ok) {
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            onAuthSuccess()
+                                        } else {
+                                            googleErrorMessage = msg
+                                        }
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        isGoogleLoading = false
+                                        throw e
+                                    } catch (t: Throwable) {
+                                        isGoogleLoading = false
+                                        googleErrorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                            source = "Connexion Google Navigateur (Onboarding)",
+                                            throwable = t,
+                                            fallback = "Connexion Google impossible pour le moment. Veuillez réessayer."
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = !isGoogleLoading,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFF394156)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("btn_auth_google_browser")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInBrowser,
+                                contentDescription = "Navigateur Google",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Essayer via le navigateur Google",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -11,9 +11,12 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.local.AuthSessionManager
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -62,10 +65,30 @@ object GoogleAuthManager {
         .build()
 
     /**
-     * Récupère le Client ID Google configuré dans AuthSessionManager ou BuildConfig / .env
+     * Récupère le Client ID Google configuré dans AuthSessionManager ou via google-services.json (default_web_client_id).
      */
-    fun getGoogleClientId(sessionManager: AuthSessionManager? = null): String {
-        return "438563104660-t8bmjvsmt4dpl4elj7has3vsg7obfken.apps.googleusercontent.com"
+    fun getGoogleClientId(
+        sessionManager: AuthSessionManager? = null,
+        context: Context? = null
+    ): String {
+        val customClientId = sessionManager?.getCustomGoogleClientId()?.trim().orEmpty()
+        if (customClientId.isNotBlank() &&
+            !customClientId.contains("placeholder", ignoreCase = true) &&
+            customClientId.endsWith(".apps.googleusercontent.com")
+        ) {
+            return customClientId
+        }
+        if (context != null) {
+            val fromRes = try {
+                context.getString(R.string.default_web_client_id).trim()
+            } catch (_: Exception) {
+                ""
+            }
+            if (fromRes.isNotBlank() && fromRes.endsWith(".apps.googleusercontent.com")) {
+                return fromRes
+            }
+        }
+        return ""
     }
 
     /**
@@ -90,15 +113,16 @@ object GoogleAuthManager {
     fun getGoogleOAuthUrl(
         redirectUri: String = "sam-ai://auth/callback",
         sessionManager: AuthSessionManager? = null,
-        useCodeFlow: Boolean = false
+        useCodeFlow: Boolean = false,
+        context: Context? = null
     ): String {
-        val clientId = getGoogleClientId(sessionManager).ifBlank { "438563104660-t8bmjvsmt4dpl4elj7has3vsg7obfken.apps.googleusercontent.com" }
+        val clientId = getGoogleClientId(sessionManager, context)
         val nonce = UUID.randomUUID().toString()
         val state = UUID.randomUUID().toString()
         val encodedRedirect = URLEncoder.encode(redirectUri, "UTF-8")
         val scope = URLEncoder.encode("openid email profile", "UTF-8")
         val responseType = if (useCodeFlow) "code" else "token%20id_token"
-        
+
         return "https://accounts.google.com/o/oauth2/v2/auth?" +
                 "client_id=$clientId&" +
                 "response_type=$responseType&" +
@@ -116,7 +140,7 @@ object GoogleAuthManager {
         val url = if (!customUrl.isNullOrBlank() && customUrl.startsWith("https://")) {
             customUrl
         } else {
-            getGoogleOAuthUrl(sessionManager = sessionManager)
+            getGoogleOAuthUrl(sessionManager = sessionManager, context = context)
         }
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -251,56 +275,25 @@ object GoogleAuthManager {
     }
 
     /**
-     * Liste des comptes Google disponibles pour la sélection rapide
+     * Recherche récursive et sûre de l'Activity depuis un Context Android
      */
-    val SAMPLE_GOOGLE_ACCOUNTS = listOf(
-        GoogleAccountInfo(
-            email = "samsamai469@gmail.com",
-            displayName = "SAM AI",
-            photoUrl = "https://lh3.googleusercontent.com/a/ACg8ocLw_sam_traduction_user=s200",
-            googleId = "1094829482910482019"
-        ),
-        GoogleAccountInfo(
-            email = "apprenant.faso@gmail.com",
-            displayName = "Apprenant Faso",
-            photoUrl = "https://lh3.googleusercontent.com/a/ACg8ocK_faso_user=s200",
-            googleId = "1049284920194820192"
-        )
-    )
-
-    /**
-     * Recherche récursive de l'Activity depuis un Context Android
-     */
-    fun Context.findActivity(): Activity? {
-        var current: Context? = this
-        while (current is android.content.ContextWrapper) {
-            if (current is Activity) return current
-            current = current.baseContext
-        }
-        return null
+    tailrec fun Context?.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is android.content.ContextWrapper -> baseContext.findActivity()
+        else -> null
     }
 
-    private fun resolveWebClientId(context: Context): String {
+    private fun resolveWebClientId(context: Context, sessionManager: AuthSessionManager? = null): String {
         return try {
-            val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-            val fromRes = if (resId != 0) context.getString(resId).trim() else ""
+            val fromRes = context.getString(R.string.default_web_client_id).trim()
             if (fromRes.isNotBlank() && fromRes.endsWith(".apps.googleusercontent.com")) {
                 fromRes
             } else {
-                getGoogleClientId()
+                getGoogleClientId(sessionManager, context)
             }
-        } catch (_: Throwable) {
-            getGoogleClientId()
+        } catch (_: Exception) {
+            getGoogleClientId(sessionManager, context)
         }
-    }
-
-    private fun generateSecureNonce(byteLength: Int = 32): String {
-        val randomBytes = ByteArray(byteLength)
-        java.security.SecureRandom().nextBytes(randomBytes)
-        return android.util.Base64.encodeToString(
-            randomBytes,
-            android.util.Base64.NO_WRAP or android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING
-        )
     }
 
     private fun parseGoogleIdCredential(credential: androidx.credentials.Credential): GoogleAuthResult {
@@ -368,7 +361,7 @@ object GoogleAuthManager {
     }
 
     /**
-     * Tente une reconnexion Google silencieuse (sans popup) pour resynchroniser un profil local
+     * Tente une reconnexion Google silencieuse (sans popup) pour resynchroniser un profil
      * avec Firebase Auth lorsque l'utilisateur a déjà autorisé un compte sur cet appareil.
      */
     suspend fun trySilentGoogleSignIn(
@@ -378,16 +371,18 @@ object GoogleAuthManager {
         val effectiveClientId = serverClientId.trim()
             .takeIf { it.endsWith(".apps.googleusercontent.com") }
             ?: resolveWebClientId(context)
+        if (effectiveClientId.isBlank()) {
+            return@withContext GoogleAuthResult.Error("Configuration Google manquante (default_web_client_id).")
+        }
         val act = context.findActivity()
             ?: return@withContext GoogleAuthResult.Error("Activité indisponible pour la synchronisation silencieuse.")
 
         try {
             val credentialManager = CredentialManager.create(act)
-            val googleIdOption = com.google.android.libraries.identity.googleid.GetGoogleIdOption.Builder()
+            val googleIdOption = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(true)
                 .setAutoSelectEnabled(true)
                 .setServerClientId(effectiveClientId)
-                .setNonce(generateSecureNonce())
                 .build()
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(googleIdOption)
@@ -397,8 +392,11 @@ object GoogleAuthManager {
                 request = request
             )
             parseGoogleIdCredential(response.credential)
-        } catch (_: GetCredentialCancellationException) {
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG, "Reconnexion Google silencieuse annulée: ${e.message}")
             GoogleAuthResult.Cancelled
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: GetCredentialException) {
             Log.d(TAG, "Reconnexion Google silencieuse non disponible: ${e.type}")
             GoogleAuthResult.Error(e.message ?: e.type)
@@ -408,9 +406,53 @@ object GoogleAuthManager {
         }
     }
 
+    private suspend fun tryBrowserOAuthFallback(
+        activity: Activity,
+        primaryError: Throwable? = null,
+        technicalContext: String = ""
+    ): GoogleAuthResult {
+        Log.i(TAG, "Tentative de repli automatique via Firebase OAuthProvider dans le navigateur...")
+        val browserResult = try {
+            com.example.data.remote.FirebaseAuthService.signInWithGoogleOAuthProvider(activity)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+
+        if (browserResult.isSuccess) {
+            val fbProfile = browserResult.getOrNull()
+            val activeFbUser = com.example.data.remote.FirebaseAuthService.currentFirebaseUser
+            if (fbProfile != null && activeFbUser != null) {
+                return GoogleAuthResult.Success(
+                    GoogleAccountInfo(
+                        email = activeFbUser.email?.trim()?.lowercase().orEmpty().ifBlank { fbProfile.email },
+                        displayName = activeFbUser.displayName?.takeIf { it.isNotBlank() } ?: fbProfile.name,
+                        photoUrl = activeFbUser.photoUrl?.toString() ?: fbProfile.photoUrl,
+                        idToken = "firebase_oauth_synced",
+                        googleId = activeFbUser.uid
+                    )
+                )
+            }
+        }
+
+        val browserErr = browserResult.exceptionOrNull()?.message.orEmpty()
+        if (browserErr.contains("annul", ignoreCase = true) || browserErr.contains("cancel", ignoreCase = true)) {
+            return GoogleAuthResult.Cancelled
+        }
+        val userMsg = UserErrorSanitizer.sanitizeAndRecord(
+            source = "Connexion Google",
+            throwable = primaryError,
+            rawMessage = "$technicalContext | browserErr=$browserErr",
+            fallback = "Connexion Google impossible pour le moment. Vérifiez votre connexion Internet puis réessayez."
+        )
+        return GoogleAuthResult.Error(userMsg)
+    }
+
     /**
-     * Lance le flux d'authentification Google officiel avec CredentialManager
-     * Exécuté en toute sécurité avec repli garanti sans jamais crasher ni quitter l'application.
+     * Lance le flux d'authentification Google officiel avec CredentialManager (une seule option par requête).
+     * En cas d'échec du fournisseur natif (appareil, Play Services, empreinte ou token),
+     * bascule automatiquement sur le flux officiel Firebase OAuthProvider dans le navigateur.
      */
     suspend fun launchCredentialManagerSignIn(
         context: Context,
@@ -419,23 +461,26 @@ object GoogleAuthManager {
     ): GoogleAuthResult = withContext(Dispatchers.Main) {
         val effectiveClientId = serverClientId.trim()
             .takeIf { it.endsWith(".apps.googleusercontent.com") }
-            ?: resolveWebClientId(context)
+            ?: resolveWebClientId(context, sessionManager)
+
+        val act = context.findActivity()
+        if (act == null) {
+            Log.w(TAG, "Contexte Activity introuvable pour CredentialManager")
+            TechnicalErrorTracker.record("Connexion Google", technicalDetail = "Contexte Activity introuvable pour CredentialManager", category = "Connexion")
+            return@withContext GoogleAuthResult.Error("Impossible d'ouvrir la fenêtre de connexion Google pour le moment.")
+        }
+
+        if (effectiveClientId.isBlank()) {
+            Log.w(TAG, "default_web_client_id manquant, repli direct vers OAuthProvider navigateur.")
+            return@withContext tryBrowserOAuthFallback(
+                activity = act,
+                technicalContext = "default_web_client_id manquant"
+            )
+        }
 
         try {
-            val act = context.findActivity()
-            if (act == null) {
-                Log.w(TAG, "Contexte Activity introuvable pour CredentialManager")
-                TechnicalErrorTracker.record("Connexion Google", technicalDetail = "Contexte Activity introuvable pour CredentialManager", category = "Connexion")
-                return@withContext GoogleAuthResult.Error("Impossible d'ouvrir la fenêtre de connexion Google pour le moment.")
-            }
-
             val credentialManager = CredentialManager.create(act)
-            val nonce = generateSecureNonce()
-
-            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(effectiveClientId)
-                .setNonce(nonce)
-                .build()
-
+            val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(serverClientId = effectiveClientId).build()
             val primaryRequest = GetCredentialRequest.Builder()
                 .addCredentialOption(signInWithGoogleOption)
                 .build()
@@ -445,18 +490,28 @@ object GoogleAuthManager {
                     context = act,
                     request = primaryRequest
                 )
-                parseGoogleIdCredential(response.credential)
+                val parsed = parseGoogleIdCredential(response.credential)
+                if (parsed is GoogleAuthResult.Error) {
+                    Log.w(TAG, "Parsing CredentialManager échoué (${parsed.message}), repli OAuthProvider...")
+                    tryBrowserOAuthFallback(
+                        activity = act,
+                        technicalContext = "parse_error=${parsed.message}"
+                    )
+                } else {
+                    parsed
+                }
             } catch (e: GetCredentialCancellationException) {
-                Log.i(TAG, "Authentification Google annulée par l'utilisateur")
+                Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                 GoogleAuthResult.Cancelled
+            } catch (e: CancellationException) {
+                throw e
             } catch (primaryEx: GetCredentialException) {
                 Log.w(TAG, "CredentialManager primaire (${primaryEx.type}), tentative via GetGoogleIdOption: ${primaryEx.message}")
                 try {
-                    val googleIdOption = com.google.android.libraries.identity.googleid.GetGoogleIdOption.Builder()
+                    val googleIdOption = GetGoogleIdOption.Builder()
                         .setFilterByAuthorizedAccounts(false)
                         .setAutoSelectEnabled(false)
                         .setServerClientId(effectiveClientId)
-                        .setNonce(generateSecureNonce())
                         .build()
                     val fallbackRequest = GetCredentialRequest.Builder()
                         .addCredentialOption(googleIdOption)
@@ -465,71 +520,39 @@ object GoogleAuthManager {
                         context = act,
                         request = fallbackRequest
                     )
-                    parseGoogleIdCredential(fallbackResponse.credential)
-                } catch (cancelEx: GetCredentialCancellationException) {
-                    GoogleAuthResult.Cancelled
-                } catch (fallbackEx: GetCredentialException) {
-                    Log.w(TAG, "Exception CredentialManager (fallback): ${fallbackEx.type} - ${fallbackEx.message}")
-                    Log.i(TAG, "Tentative de repli automatique via Firebase OAuthProvider dans le navigateur...")
-                    val browserResult = try {
-                        com.example.data.remote.FirebaseAuthService.signInWithGoogleOAuthProvider(act)
-                    } catch (t: Throwable) {
-                        Result.failure(t)
-                    }
-
-                    if (browserResult.isSuccess) {
-                        val fbProfile = browserResult.getOrNull()!!
-                        GoogleAuthResult.Success(
-                            GoogleAccountInfo(
-                                email = fbProfile.email,
-                                displayName = fbProfile.name,
-                                photoUrl = fbProfile.photoUrl,
-                                idToken = "firebase_oauth_synced",
-                                googleId = fbProfile.userId
-                            )
+                    val parsedFallback = parseGoogleIdCredential(fallbackResponse.credential)
+                    if (parsedFallback is GoogleAuthResult.Error) {
+                        tryBrowserOAuthFallback(
+                            activity = act,
+                            primaryError = primaryEx,
+                            technicalContext = "fallback_parse_error=${parsedFallback.message}"
                         )
                     } else {
-                        val browserErr = browserResult.exceptionOrNull()?.message.orEmpty()
-                        if (browserErr.contains("annul", ignoreCase = true) || browserErr.contains("cancel", ignoreCase = true)) {
-                            GoogleAuthResult.Cancelled
-                        } else {
-                            val userMsg = UserErrorSanitizer.sanitizeAndRecord(
-                                source = "Connexion Google",
-                                throwable = fallbackEx,
-                                rawMessage = "${primaryEx.type}: ${primaryEx.message} | browserErr=$browserErr",
-                                fallback = "Connexion Google impossible pour le moment. Vous pouvez aussi vous connecter avec votre mot de passe."
-                            )
-                            GoogleAuthResult.Error(userMsg)
-                        }
+                        parsedFallback
                     }
-                }
-            }
-        } catch (t: Throwable) {
-            Log.e(TAG, "Exception rattrapée lors de launchCredentialManagerSignIn", t)
-            val act = context.findActivity()
-            if (act != null) {
-                val browserResult = try {
-                    com.example.data.remote.FirebaseAuthService.signInWithGoogleOAuthProvider(act)
-                } catch (_: Throwable) { null }
-                if (browserResult != null && browserResult.isSuccess) {
-                    val fbProfile = browserResult.getOrNull()!!
-                    return@withContext GoogleAuthResult.Success(
-                        GoogleAccountInfo(
-                            email = fbProfile.email,
-                            displayName = fbProfile.name,
-                            photoUrl = fbProfile.photoUrl,
-                            idToken = "firebase_oauth_synced",
-                            googleId = fbProfile.userId
-                        )
+                } catch (cancelEx: GetCredentialCancellationException) {
+                    Log.w(TAG, "Google Sign-In fallback cancelled or dismissed: ${cancelEx.message}", cancelEx)
+                    GoogleAuthResult.Cancelled
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (fallbackEx: GetCredentialException) {
+                    Log.w(TAG, "Exception CredentialManager (fallback): ${fallbackEx.type} - ${fallbackEx.message}")
+                    tryBrowserOAuthFallback(
+                        activity = act,
+                        primaryError = fallbackEx,
+                        technicalContext = "${primaryEx.type}: ${primaryEx.message} | ${fallbackEx.type}: ${fallbackEx.message}"
                     )
                 }
             }
-            val userMsg = UserErrorSanitizer.sanitizeAndRecord(
-                source = "Connexion Google",
-                throwable = t,
-                fallback = "Connexion Google impossible pour le moment. Veuillez réessayer."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(TAG, "Exception rattrapée lors de launchCredentialManagerSignIn", t)
+            return@withContext tryBrowserOAuthFallback(
+                activity = act,
+                primaryError = t,
+                technicalContext = "unexpected=${t.message}"
             )
-            return@withContext GoogleAuthResult.Error(userMsg)
         }
     }
 }

@@ -213,7 +213,6 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
                 }
-                val isCreatorSession = com.example.util.SecurityUtils.isSuperAdminEmail(userProfile.email)
                 val isVmFirebaseConnected by viewModel.isFirebaseCloudConnected.collectAsState()
                 var isFirebaseAdminReady by remember(userProfile.email, userProfile.isLoggedIn, isVmFirebaseConnected) {
                     mutableStateOf(
@@ -242,8 +241,7 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                 var passwordInputText by remember { mutableStateOf("") }
                 var isPasswordValidating by remember { mutableStateOf(false) }
 
-                val needsFirebaseCloudReconnect = !isCreatorSession &&
-                    userProfile.provider == AuthProvider.GOOGLE &&
+                val needsFirebaseCloudReconnect = userProfile.provider == AuthProvider.GOOGLE &&
                     !isFirebaseAdminReady
                 if (needsFirebaseCloudReconnect) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -315,8 +313,6 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                                                 isFirebaseAdminReady = com.example.data.remote.FirebaseAuthService.currentFirebaseUser != null
                                                 if (ok && isFirebaseAdminReady) {
                                                     Toast.makeText(context, "Session Cloud Firebase activée !", Toast.LENGTH_SHORT).show()
-                                                } else if (ok) {
-                                                    firebaseLinkFeedback = "Compte reconnu localement, mais la validation Cloud n'a pas encore abouti."
                                                 } else {
                                                     firebaseLinkFeedback = msg
                                                 }
@@ -373,14 +369,7 @@ fun ProfileScreen(viewModel: SamAiViewModel, navController: NavController) {
                             // 2. Bouton direct navigateur : OAuthProvider Firebase
                             OutlinedButton(
                                 onClick = {
-                                    val act = context.let {
-                                        var cur: android.content.Context? = it
-                                        while (cur is android.content.ContextWrapper) {
-                                            if (cur is android.app.Activity) return@let cur
-                                            cur = cur.baseContext
-                                        }
-                                        null
-                                    }
+                                    val act = context.findActivity()
                                     if (act == null) {
                                         firebaseLinkFeedback = "Activité indisponible pour ouvrir le navigateur."
                                         return@OutlinedButton

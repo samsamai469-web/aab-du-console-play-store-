@@ -18,6 +18,7 @@ import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -210,6 +211,8 @@ object FirebaseAuthService {
             Result.success(profile)
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("Délai de connexion dépassé. Vérifiez votre connexion Internet."))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: com.google.firebase.FirebaseNetworkException) {
             Result.failure(Exception("Aucune connexion Internet disponible. Veuillez vérifier votre réseau."))
         } catch (e: com.google.firebase.auth.FirebaseAuthInvalidUserException) {
@@ -237,7 +240,9 @@ object FirebaseAuthService {
                 auth
             } ?: return@withContext Result.failure(Exception("Service de connexion momentanément indisponible."))
 
-            val provider = OAuthProvider.newBuilder("google.com").build()
+            val provider = OAuthProvider.newBuilder("google.com")
+                .addCustomParameter("prompt", "select_account")
+                .build()
             val authResult = withTimeout(60_000L) {
                 firebaseAuth.startActivityForSignInWithProvider(activity, provider).await()
             }
@@ -278,6 +283,8 @@ object FirebaseAuthService {
             Result.success(profile)
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("Délai de connexion dépassé. Vérifiez votre connexion Internet."))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: com.google.firebase.FirebaseNetworkException) {
             Result.failure(Exception("Aucune connexion Internet disponible. Veuillez vérifier votre réseau."))
         } catch (e: com.google.firebase.auth.FirebaseAuthInvalidUserException) {
@@ -428,8 +435,9 @@ object FirebaseAuthService {
     }
 
     /**
-     * Validation souple dédiée aux comptes déjà retournés par Google (CredentialManager / AccountManager) :
-     * n'exclut pas les adresses Google légitimes courtes (< 6 car.), avec '+', '_', '-' ou domaines Workspace.
+     * Validation souple dédiée aux comptes déjà authentifiés par Google (CredentialManager / OAuthProvider) :
+     * accepte tout compte Google légitime (y compris adresses courtes, '+', '_', '-' ou Workspace)
+     * tant que le format d'adresse e-mail est valide.
      */
     fun validateGoogleAccountEmail(email: String): String? {
         val clean = email.trim().lowercase()
@@ -439,9 +447,6 @@ object FirebaseAuthService {
         val basicEmailRegex = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$")
         if (!basicEmailRegex.matches(clean)) {
             return "Adresse email Google invalide."
-        }
-        if (isFakeOrPlaceholderEmail(clean)) {
-            return "Cette adresse email n'est pas autorisée."
         }
         return null
     }

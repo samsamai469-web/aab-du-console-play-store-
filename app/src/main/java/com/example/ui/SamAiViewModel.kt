@@ -826,8 +826,12 @@ class SamAiViewModel(
         if (!idToken.isNullOrBlank()) {
             if (idToken == "firebase_oauth_synced") {
                 val currentFbUser = com.example.data.remote.FirebaseAuthService.currentFirebaseUser
-                val fbEmail = currentFbUser?.email?.trim()?.lowercase() ?: cleanEmail
-                val fbUid = currentFbUser?.uid ?: googleSubjectId ?: "google_cloud_$fbEmail"
+                if (currentFbUser == null) {
+                    auditLog("AUTH_GOOGLE_FIREBASE_FAIL", "WARNING", "Session OAuth annoncée sans FirebaseUser actif pour $cleanEmail")
+                    return Pair(false, "La connexion Cloud Google n'a pas pu être confirmée. Veuillez réessayer.")
+                }
+                val fbEmail = currentFbUser.email?.trim()?.lowercase().orEmpty().ifBlank { cleanEmail }
+                val fbUid = currentFbUser.uid
                 val isSuperAdmin = SecurityUtils.isSuperAdminEmail(fbEmail)
                 val assignedRole = if (isSuperAdmin) "admin" else "user"
 
@@ -835,11 +839,11 @@ class SamAiViewModel(
                     isLoggedIn = true,
                     userId = fbUid,
                     googleSubjectId = fbUid,
-                    name = (currentFbUser?.displayName ?: name ?: fbEmail.substringBefore("@")).ifBlank { "Utilisateur" },
+                    name = (currentFbUser.displayName ?: name ?: fbEmail.substringBefore("@")).ifBlank { "Utilisateur" },
                     email = fbEmail,
                     role = assignedRole,
                     provider = AuthProvider.GOOGLE,
-                    photoUrl = currentFbUser?.photoUrl?.toString() ?: photoUrl,
+                    photoUrl = currentFbUser.photoUrl?.toString() ?: photoUrl,
                     isCloudSynced = true,
                     createdAt = System.currentTimeMillis(),
                     lastLoginAt = System.currentTimeMillis()
@@ -858,7 +862,7 @@ class SamAiViewModel(
 
                 startNewConversation()
                 auditLog("AUTH_GOOGLE_FIREBASE", "INFO", "Session Firebase Cloud OAuth validée pour $fbEmail")
-                return Pair(true, "Connexion Cloud Firebase réussie !")
+                return Pair(true, "Connexion réussie avec Google !")
             }
 
             val result = com.example.data.remote.FirebaseAuthService.signInWithGoogleIdToken(
@@ -869,14 +873,14 @@ class SamAiViewModel(
             )
             if (result.isSuccess) {
                 val fbProfile = result.getOrNull()!!
-                val isSuperAdmin = fbProfile.isAdmin || SecurityUtils.isSuperAdminEmail(cleanEmail)
+                val isSuperAdmin = fbProfile.isAdmin || SecurityUtils.isSuperAdminEmail(fbProfile.email)
                 val assignedRole = if (isSuperAdmin) "admin" else "user"
 
                 val newProfile = UserProfile(
                     isLoggedIn = true,
                     userId = fbProfile.userId,
-                    googleSubjectId = googleSubjectId ?: "",
-                    name = fbProfile.name.ifBlank { name ?: cleanEmail.substringBefore("@") },
+                    googleSubjectId = googleSubjectId ?: fbProfile.userId,
+                    name = fbProfile.name.ifBlank { name ?: fbProfile.email.substringBefore("@") },
                     email = fbProfile.email,
                     role = assignedRole,
                     provider = AuthProvider.GOOGLE,
@@ -902,81 +906,64 @@ class SamAiViewModel(
                 return Pair(true, "Connexion réussie avec Google !")
             } else {
                 val rawErr = result.exceptionOrNull()
-                val errorMsg = rawErr?.message ?: "Erreur d'authentification"
-                auditLog("AUTH_GOOGLE_FIREBASE_NOTICE", "WARNING", "Firebase sync notice: $errorMsg. Poursuite locale.")
+                val errorMsg = rawErr?.message ?: "Erreur d'authentification Google"
+                auditLog("AUTH_GOOGLE_FIREBASE_FAIL", "WARNING", "Échec validation Firebase Google: $errorMsg")
                 com.example.util.TechnicalErrorTracker.record("Connexion Google", rawErr, errorMsg, category = "Connexion")
-                if (rawErr is com.google.firebase.auth.FirebaseAuthInvalidUserException ||
-                    errorMsg.contains("désactivé", ignoreCase = true)
-                ) {
-                    return Pair(
-                        false,
-                        com.example.util.UserErrorSanitizer.sanitizeUserMessage(
-                            rawMessage = errorMsg,
-                            fallback = "Ce compte Google n'est pas disponible pour le moment.",
-                            throwable = rawErr
-                        )
+                return Pair(
+                    false,
+                    com.example.util.UserErrorSanitizer.sanitizeUserMessage(
+                        rawMessage = errorMsg,
+                        fallback = "Connexion Google impossible pour le moment. Vérifiez votre connexion Internet ou utilisez le navigateur Google.",
+                        throwable = rawErr
                     )
-                }
+                )
             }
+        }
+
+        // Aucun idToken fourni : autoriser uniquement si Firebase Auth est déjà connecté avec ce même e-mail
+        val fbUser = try { com.example.data.remote.FirebaseAuthService.currentFirebaseUser } catch (_: Throwable) { null }
+        val isAlreadyFirebaseSynced = fbUser != null && fbUser.email?.equals(cleanEmail, ignoreCase = true) == true
+        if (!isAlreadyFirebaseSynced) {
+            auditLog("AUTH_GOOGLE_NO_TOKEN", "WARNING", "Refus d'ouvrir une session Google locale sans jeton pour $cleanEmail")
+            return Pair(false, "Impossible de valider ce compte Google sans jeton de sécurité. Veuillez vous connecter via Google ou le navigateur Google.")
         }
 
         val derivedName = if (!name.isNullOrBlank()) {
             SecurityUtils.sanitizeInput(name, 100)
         } else {
-            cleanEmail.substringBefore("@").replace(".", " ")
-                .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            fbUser!!.displayName?.takeIf { it.isNotBlank() }
+                ?: cleanEmail.substringBefore("@").replace(".", " ")
+                    .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         }
-
-        val finalPhoto = if (!photoUrl.isNullOrBlank()) {
-            photoUrl
-        } else {
-            "https://api.dicebear.com/7.x/initials/png?seed=${cleanEmail}&backgroundColor=4285F4"
-        }
-
-        val googleSub = googleSubjectId ?: SecurityUtils.hashPassword(cleanEmail).take(16)
-        val userHash = "google_$googleSub"
-
-        // Vérifier si un compte avec cet email existe déjà en session locale
+        val finalPhoto = photoUrl?.takeIf { it.isNotBlank() } ?: fbUser!!.photoUrl?.toString()
         val existingProfile = authSessionManager?.getSavedUserProfile()
         val isExistingAccount = existingProfile != null && existingProfile.email.equals(cleanEmail, ignoreCase = true)
-
-        val fbUser = try { com.example.data.remote.FirebaseAuthService.currentFirebaseUser } catch (_: Throwable) { null }
-        val isAlreadyFirebaseSynced = fbUser != null && fbUser.email?.equals(cleanEmail, ignoreCase = true) == true
-
-        val targetUserId = if (isAlreadyFirebaseSynced) {
-            fbUser!!.uid
-        } else if (isExistingAccount && existingProfile.userId.isNotBlank() && existingProfile.userId != "guest") {
-            existingProfile.userId
-        } else {
-            userHash
-        }
-
         val isSuperAdmin = SecurityUtils.isSuperAdminEmail(cleanEmail)
-        val assignedRole = if (isSuperAdmin) "admin" else (if (isExistingAccount) existingProfile?.role ?: "user" else "user")
+        val assignedRole = if (isSuperAdmin) "admin" else "user"
 
         val newProfile = UserProfile(
             isLoggedIn = true,
-            userId = targetUserId,
-            googleSubjectId = googleSub,
+            userId = fbUser!!.uid,
+            googleSubjectId = googleSubjectId ?: fbUser.uid,
             name = derivedName,
             email = cleanEmail,
             role = assignedRole,
             provider = AuthProvider.GOOGLE,
             photoUrl = finalPhoto,
-            isCloudSynced = isAlreadyFirebaseSynced,
-            createdAt = if (isExistingAccount) existingProfile.createdAt else System.currentTimeMillis(),
+            isCloudSynced = true,
+            createdAt = if (isExistingAccount) existingProfile!!.createdAt else System.currentTimeMillis(),
             lastLoginAt = System.currentTimeMillis()
         )
 
         _userProfile.value = newProfile
         _isLoggedIn.value = true
-        _isFirebaseCloudConnected.value = isAlreadyFirebaseSynced
+        _isFirebaseCloudConnected.value = true
         authSessionManager?.saveUserProfile(newProfile)
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 com.example.data.remote.FirebaseAuthService.syncUserToFirestore(
-                    uid = targetUserId,
+                    uid = fbUser.uid,
                     name = derivedName,
                     email = cleanEmail,
                     photoUrl = finalPhoto
@@ -991,9 +978,7 @@ class SamAiViewModel(
         }
 
         startNewConversation()
-        val logAction = if (isExistingAccount) "AUTH_GOOGLE_EXISTING" else "AUTH_GOOGLE_NEW_USER"
-        val logDesc = if (isExistingAccount) "Connexion à un compte existant via Google" else "Création d'un nouveau profil via Google"
-        auditLog(logAction, "INFO", "$logDesc pour $cleanEmail (Rôle: $assignedRole, cloud=$isAlreadyFirebaseSynced)")
+        auditLog("AUTH_GOOGLE_FIREBASE", "INFO", "Session Google resynchronisée avec Firebase pour $cleanEmail")
         return Pair(true, if (isExistingAccount) "Bon retour $derivedName !" else "Bienvenue $derivedName !")
     }
 
@@ -1062,16 +1047,11 @@ class SamAiViewModel(
      * Garantit la connexion à Firebase même sans compte Google préexistant dans Android CredentialManager.
      */
     suspend fun loginWithGoogleOAuthProvider(activity: android.app.Activity): Pair<Boolean, String> {
-        val current = _userProfile.value
-        val fallbackEmail = current.email.takeIf { it.isNotBlank() } ?: SecurityUtils.PRIMARY_ADMIN_EMAIL
-        val fallbackName = current.name.takeIf { it.isNotBlank() }
-        val fallbackPhoto = current.photoUrl
-
         val result = com.example.data.remote.FirebaseAuthService.signInWithGoogleOAuthProvider(
             activity = activity,
-            fallbackEmail = fallbackEmail,
-            fallbackName = fallbackName,
-            fallbackPhotoUrl = fallbackPhoto
+            fallbackEmail = null,
+            fallbackName = null,
+            fallbackPhotoUrl = null
         )
 
         return if (result.isSuccess) {
