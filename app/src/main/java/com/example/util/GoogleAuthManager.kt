@@ -3,7 +3,9 @@ package com.example.util
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -22,6 +24,7 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -62,6 +65,86 @@ object GoogleAuthManager {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * Lit les vraies empreintes SHA-1 et SHA-256 du certificat qui signe l'APK
+     * actuellement installé sur le téléphone (pour diagnostic dans le journal technique).
+     */
+    @Suppress("DEPRECATION")
+    fun getInstalledAppSigningInfo(context: Context): String {
+        return try {
+            val pm = context.packageManager
+            val pkg = context.packageName
+            val installer = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    pm.getInstallSourceInfo(pkg).installingPackageName ?: "unknown"
+                } else {
+                    pm.getInstallerPackageName(pkg) ?: "unknown"
+                }
+            } catch (_: Throwable) {
+                "error"
+            }
+
+            fun digestHex(bytes: ByteArray, algorithm: String): String {
+                val md = MessageDigest.getInstance(algorithm)
+                return md.digest(bytes).joinToString(":") { "%02X".format(it) }
+            }
+
+            val seen = LinkedHashSet<String>()
+            val details = mutableListOf<String>()
+            details.add("pkg=$pkg")
+            details.add("installer=$installer")
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val pkgInfo = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = pkgInfo.signingInfo
+                if (signingInfo != null) {
+                    details.add("multiSigners=${signingInfo.hasMultipleSigners()}")
+                    val activeCerts = signingInfo.apkContentsSigners.orEmpty()
+                    val historyCerts = signingInfo.signingCertificateHistory.orEmpty()
+                    details.add("activeCount=${activeCerts.size}")
+                    details.add("historyCount=${historyCerts.size}")
+                    activeCerts.forEachIndexed { idx, sig ->
+                        val raw = sig.toByteArray()
+                        val sha1 = digestHex(raw, "SHA-1")
+                        val sha256 = digestHex(raw, "SHA-256")
+                        if (seen.add("$sha1|$sha256")) {
+                            details.add("active[$idx].SHA1=$sha1")
+                            details.add("active[$idx].SHA256=$sha256")
+                        }
+                    }
+                    historyCerts.forEachIndexed { idx, sig ->
+                        val raw = sig.toByteArray()
+                        val sha1 = digestHex(raw, "SHA-1")
+                        val sha256 = digestHex(raw, "SHA-256")
+                        if (seen.add("$sha1|$sha256")) {
+                            details.add("history[$idx].SHA1=$sha1")
+                            details.add("history[$idx].SHA256=$sha256")
+                        }
+                    }
+                } else {
+                    details.add("signingInfo=null")
+                }
+            } else {
+                val pkgInfo = pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+                val sigs = pkgInfo.signatures.orEmpty()
+                details.add("legacySigCount=${sigs.size}")
+                sigs.forEachIndexed { idx, sig ->
+                    val raw = sig.toByteArray()
+                    val sha1 = digestHex(raw, "SHA-1")
+                    val sha256 = digestHex(raw, "SHA-256")
+                    if (seen.add("$sha1|$sha256")) {
+                        details.add("sig[$idx].SHA1=$sha1")
+                        details.add("sig[$idx].SHA256=$sha256")
+                    }
+                }
+            }
+
+            details.joinToString(" | ")
+        } catch (t: Throwable) {
+            "signingReadError=${t.javaClass.simpleName}: ${t.message}"
+        }
+    }
 
     /**
      * Récupère le Client ID Google configuré :
@@ -433,7 +516,7 @@ object GoogleAuthManager {
             TechnicalErrorTracker.record(
                 source = "Connexion Google (Silencieux)",
                 throwable = e,
-                technicalDetail = "type=${e.type} | msg=${e.message}",
+                technicalDetail = "type=${e.type} | msg=${e.message} | ${getInstalledAppSigningInfo(act)}",
                 category = "Connexion"
             )
             GoogleAuthResult.Cancelled
@@ -479,11 +562,12 @@ object GoogleAuthManager {
         }
 
         val browserErr = browserResult.exceptionOrNull()?.message.orEmpty()
+        val sigInfo = getInstalledAppSigningInfo(activity)
         if (browserErr.contains("annul", ignoreCase = true) || browserErr.contains("cancel", ignoreCase = true)) {
             TechnicalErrorTracker.record(
                 source = "Connexion Google (Navigateur)",
                 throwable = browserResult.exceptionOrNull(),
-                technicalDetail = "Annulé/fermé | primary=$technicalContext | browserErr=$browserErr",
+                technicalDetail = "Annulé/fermé | primary=$technicalContext | browserErr=$browserErr | $sigInfo",
                 category = "Connexion"
             )
             return GoogleAuthResult.Cancelled
@@ -491,7 +575,7 @@ object GoogleAuthManager {
         val userMsg = UserErrorSanitizer.sanitizeAndRecord(
             source = "Connexion Google",
             throwable = primaryError,
-            rawMessage = "$technicalContext | browserErr=$browserErr",
+            rawMessage = "$technicalContext | browserErr=$browserErr | $sigInfo",
             fallback = "Connexion Google impossible pour le moment. Vérifiez votre connexion Internet puis réessayez."
         )
         return GoogleAuthResult.Error(userMsg)
@@ -533,6 +617,7 @@ object GoogleAuthManager {
                 .addCredentialOption(signInWithGoogleOption)
                 .build()
 
+            val startMs = android.os.SystemClock.elapsedRealtime()
             return@withContext try {
                 val response = credentialManager.getCredential(
                     context = act,
@@ -549,11 +634,12 @@ object GoogleAuthManager {
                     parsed
                 }
             } catch (e: GetCredentialCancellationException) {
+                val elapsedMs = android.os.SystemClock.elapsedRealtime() - startMs
                 Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                 TechnicalErrorTracker.record(
                     source = "Connexion Google (CredentialManager)",
                     throwable = e,
-                    technicalDetail = "type=${e.type} | clientId=$effectiveClientId | msg=${e.message}",
+                    technicalDetail = "elapsedMs=$elapsedMs | type=${e.type} | clientId=$effectiveClientId | msg=${e.message} | ${getInstalledAppSigningInfo(act)}",
                     category = "Connexion"
                 )
                 GoogleAuthResult.Cancelled
@@ -561,6 +647,7 @@ object GoogleAuthManager {
                 throw e
             } catch (primaryEx: GetCredentialException) {
                 Log.w(TAG, "CredentialManager primaire (${primaryEx.type}), tentative via GetGoogleIdOption: ${primaryEx.message}")
+                val fallbackStartMs = android.os.SystemClock.elapsedRealtime()
                 try {
                     val googleIdOption = GetGoogleIdOption.Builder()
                         .setFilterByAuthorizedAccounts(false)
@@ -585,11 +672,12 @@ object GoogleAuthManager {
                         parsedFallback
                     }
                 } catch (cancelEx: GetCredentialCancellationException) {
+                    val elapsedMs = android.os.SystemClock.elapsedRealtime() - fallbackStartMs
                     Log.w(TAG, "Google Sign-In fallback cancelled or dismissed: ${cancelEx.message}", cancelEx)
                     TechnicalErrorTracker.record(
                         source = "Connexion Google (Fallback CredentialManager)",
                         throwable = cancelEx,
-                        technicalDetail = "primary=${primaryEx.type}: ${primaryEx.message} | fallbackType=${cancelEx.type} | clientId=$effectiveClientId | msg=${cancelEx.message}",
+                        technicalDetail = "elapsedMs=$elapsedMs | primary=${primaryEx.type}: ${primaryEx.message} | fallbackType=${cancelEx.type} | clientId=$effectiveClientId | msg=${cancelEx.message} | ${getInstalledAppSigningInfo(act)}",
                         category = "Connexion"
                     )
                     GoogleAuthResult.Cancelled

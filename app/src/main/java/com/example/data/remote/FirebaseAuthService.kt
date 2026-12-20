@@ -292,6 +292,12 @@ object FirebaseAuthService {
         } catch (e: Exception) {
             val msg = e.localizedMessage ?: "Erreur de connexion avec Google."
             Log.e(TAG, "Erreur signInWithGoogleOAuthProvider: $msg", e)
+            com.example.util.TechnicalErrorTracker.record(
+                source = "Connexion Google (Navigateur Firebase)",
+                throwable = e,
+                technicalDetail = "msg=$msg | ${com.example.util.GoogleAuthManager.getInstalledAppSigningInfo(activity)}",
+                category = "Connexion"
+            )
             if (msg.contains("canceled", ignoreCase = true) || msg.contains("annul", ignoreCase = true)) {
                 Result.failure(Exception("Connexion Google annulée."))
             } else {
