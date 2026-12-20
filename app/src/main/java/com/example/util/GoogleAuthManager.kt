@@ -64,19 +64,24 @@ object GoogleAuthManager {
         .build()
 
     /**
-     * Récupère le Client ID Google configuré dans AuthSessionManager, BuildConfig (.env / GitHub Actions)
-     * ou les ressources générées par google-services.json (default_web_client_id).
+     * Récupère le Client ID Google configuré :
+     * 1. Client ID personnalisé enregistré par l'utilisateur (s'il correspond au projet Firebase)
+     * 2. default_web_client_id généré par google-services.json (source officielle prioritaire)
+     * 3. BuildConfig.GOOGLE_CLIENT_ID (.env / GitHub Actions) vérifié contre gcm_defaultSenderId
      */
     fun getGoogleClientId(
         sessionManager: AuthSessionManager? = null,
         context: Context? = null
     ): String {
+        val expectedSenderId = context?.let { getProjectSenderIdFromResources(it) }.orEmpty()
+        val fromRes = context?.let { getDefaultWebClientIdFromResources(it) }.orEmpty()
+
         val customClientId = sessionManager?.getCustomGoogleClientId()?.trim().orEmpty()
-        if (customClientId.isNotBlank() &&
-            !customClientId.contains("placeholder", ignoreCase = true) &&
-            customClientId.endsWith(".apps.googleusercontent.com")
-        ) {
+        if (isValidWebClientId(customClientId, expectedSenderId)) {
             return customClientId
+        }
+        if (fromRes.isNotBlank()) {
+            return fromRes
         }
         val fromBuildConfig = try {
             val field = BuildConfig::class.java.getField("GOOGLE_CLIENT_ID")
@@ -84,17 +89,39 @@ object GoogleAuthManager {
         } catch (_: Exception) {
             ""
         }
-        if (fromBuildConfig.isNotBlank() &&
-            !fromBuildConfig.contains("placeholder", ignoreCase = true) &&
-            fromBuildConfig.endsWith(".apps.googleusercontent.com")
-        ) {
+        if (fromBuildConfig.isNotBlank() && isValidWebClientId(fromBuildConfig, expectedSenderId)) {
             return fromBuildConfig
-        }
-        if (context != null) {
-            val fromRes = getDefaultWebClientIdFromResources(context)
-            if (fromRes.isNotBlank()) return fromRes
+        } else if (fromBuildConfig.isNotBlank() && expectedSenderId.isNotBlank()) {
+            Log.w(TAG, "BuildConfig.GOOGLE_CLIENT_ID ignoré (projet différent de $expectedSenderId)")
+            TechnicalErrorTracker.record(
+                source = "Configuration Google",
+                technicalDetail = "GOOGLE_CLIENT_ID ($fromBuildConfig) ne correspond pas au projet Firebase ($expectedSenderId)",
+                category = "Connexion"
+            )
         }
         return ""
+    }
+
+    private fun isValidWebClientId(clientId: String, expectedSenderId: String): Boolean {
+        if (clientId.isBlank() ||
+            clientId.contains("placeholder", ignoreCase = true) ||
+            !clientId.endsWith(".apps.googleusercontent.com")
+        ) {
+            return false
+        }
+        if (expectedSenderId.isNotBlank() && !clientId.startsWith("$expectedSenderId-")) {
+            return false
+        }
+        return true
+    }
+
+    private fun getProjectSenderIdFromResources(context: Context): String {
+        return try {
+            val resId = context.resources.getIdentifier("gcm_defaultSenderId", "string", context.packageName)
+            if (resId != 0) context.getString(resId).trim() else ""
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun getDefaultWebClientIdFromResources(context: Context): String {
@@ -403,6 +430,12 @@ object GoogleAuthManager {
             parseGoogleIdCredential(response.credential)
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Reconnexion Google silencieuse annulée: ${e.message}")
+            TechnicalErrorTracker.record(
+                source = "Connexion Google (Silencieux)",
+                throwable = e,
+                technicalDetail = "type=${e.type} | msg=${e.message}",
+                category = "Connexion"
+            )
             GoogleAuthResult.Cancelled
         } catch (e: CancellationException) {
             throw e
@@ -447,6 +480,12 @@ object GoogleAuthManager {
 
         val browserErr = browserResult.exceptionOrNull()?.message.orEmpty()
         if (browserErr.contains("annul", ignoreCase = true) || browserErr.contains("cancel", ignoreCase = true)) {
+            TechnicalErrorTracker.record(
+                source = "Connexion Google (Navigateur)",
+                throwable = browserResult.exceptionOrNull(),
+                technicalDetail = "Annulé/fermé | primary=$technicalContext | browserErr=$browserErr",
+                category = "Connexion"
+            )
             return GoogleAuthResult.Cancelled
         }
         val userMsg = UserErrorSanitizer.sanitizeAndRecord(
@@ -511,6 +550,12 @@ object GoogleAuthManager {
                 }
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+                TechnicalErrorTracker.record(
+                    source = "Connexion Google (CredentialManager)",
+                    throwable = e,
+                    technicalDetail = "type=${e.type} | clientId=$effectiveClientId | msg=${e.message}",
+                    category = "Connexion"
+                )
                 GoogleAuthResult.Cancelled
             } catch (e: CancellationException) {
                 throw e
@@ -541,6 +586,12 @@ object GoogleAuthManager {
                     }
                 } catch (cancelEx: GetCredentialCancellationException) {
                     Log.w(TAG, "Google Sign-In fallback cancelled or dismissed: ${cancelEx.message}", cancelEx)
+                    TechnicalErrorTracker.record(
+                        source = "Connexion Google (Fallback CredentialManager)",
+                        throwable = cancelEx,
+                        technicalDetail = "primary=${primaryEx.type}: ${primaryEx.message} | fallbackType=${cancelEx.type} | clientId=$effectiveClientId | msg=${cancelEx.message}",
+                        category = "Connexion"
+                    )
                     GoogleAuthResult.Cancelled
                 } catch (e: CancellationException) {
                     throw e

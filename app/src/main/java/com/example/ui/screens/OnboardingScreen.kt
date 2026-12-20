@@ -1330,65 +1330,66 @@ fun SamAiWelcomeAuthSection(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (viewModel != null) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = {
-                                if (isGoogleLoading) return@OutlinedButton
-                                val act = with(com.example.util.GoogleAuthManager) { context.findActivity() }
-                                if (act == null) {
-                                    googleErrorMessage = "Impossible d'ouvrir le navigateur Google pour le moment."
-                                    return@OutlinedButton
-                                }
-                                isGoogleLoading = true
-                                googleErrorMessage = null
-                                coroutineScope.launch {
-                                    try {
-                                        val (ok, msg) = viewModel.loginWithGoogleOAuthProvider(act)
-                                        isGoogleLoading = false
-                                        if (ok) {
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                            onAuthSuccess()
-                                        } else {
-                                            googleErrorMessage = msg
-                                        }
-                                    } catch (e: kotlinx.coroutines.CancellationException) {
-                                        isGoogleLoading = false
-                                        throw e
-                                    } catch (t: Throwable) {
-                                        isGoogleLoading = false
-                                        googleErrorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
-                                            source = "Connexion Google Navigateur (Onboarding)",
-                                            throwable = t,
-                                            fallback = "Connexion Google impossible pour le moment. Veuillez réessayer."
-                                        )
+                }
+
+                if (viewModel != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            if (isGoogleLoading) return@OutlinedButton
+                            val act = with(com.example.util.GoogleAuthManager) { context.findActivity() }
+                            if (act == null) {
+                                googleErrorMessage = "Impossible d'ouvrir le navigateur Google pour le moment."
+                                return@OutlinedButton
+                            }
+                            isGoogleLoading = true
+                            googleErrorMessage = null
+                            coroutineScope.launch {
+                                try {
+                                    val (ok, msg) = viewModel.loginWithGoogleOAuthProvider(act)
+                                    isGoogleLoading = false
+                                    if (ok) {
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        onAuthSuccess()
+                                    } else {
+                                        googleErrorMessage = msg
                                     }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    isGoogleLoading = false
+                                    throw e
+                                } catch (t: Throwable) {
+                                    isGoogleLoading = false
+                                    googleErrorMessage = com.example.util.UserErrorSanitizer.sanitizeAndRecord(
+                                        source = "Connexion Google Navigateur (Onboarding)",
+                                        throwable = t,
+                                        fallback = "Connexion Google impossible pour le moment. Veuillez réessayer."
+                                    )
                                 }
-                            },
-                            enabled = !isGoogleLoading,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFF394156)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("btn_auth_google_browser")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.OpenInBrowser,
-                                contentDescription = "Navigateur Google",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Essayer via le navigateur Google",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                maxLines = 1
-                            )
-                        }
+                            }
+                        },
+                        enabled = !isGoogleLoading,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFF394156)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_auth_google_browser")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInBrowser,
+                            contentDescription = "Navigateur Google",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Se connecter via le navigateur Google",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1
+                        )
                     }
                 }
             }

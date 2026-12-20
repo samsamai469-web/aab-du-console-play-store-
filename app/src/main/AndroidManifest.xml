@@ -74,8 +74,8 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="sam-traduction.firebaseapp.com" />
-                <data android:scheme="https" android:host="sam-traduction.web.app" />
+                <data android:scheme="https" android:host="sam-traduction.firebaseapp.com" android:pathPrefix="/__/auth/action" />
+                <data android:scheme="https" android:host="sam-traduction.web.app" android:pathPrefix="/__/auth/action" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

@@ -289,11 +289,12 @@ class MainActivity : ComponentActivity() {
               }
 
               // 1. Détection automatique du lien de connexion sans mot de passe Firebase (Email Link)
-              if (com.example.data.remote.FirebaseAuthService.isSignInWithEmailLink(uriString) ||
-                  (uriString.contains("apiKey=") && uriString.contains("oobCode=")) ||
-                  uriString.contains("sam-traduction.firebaseapp.com") ||
-                  uriString.contains("sam-traduction.web.app")
-              ) {
+              // Ignorer impérativement /__/auth/handler utilisé par le retour OAuth navigateur Google
+              val isOAuthHandlerUrl = uriString.contains("/__/auth/handler")
+              if (!isOAuthHandlerUrl && (
+                  com.example.data.remote.FirebaseAuthService.isSignInWithEmailLink(uriString) ||
+                  (uriString.contains("apiKey=") && uriString.contains("oobCode="))
+              )) {
                   viewModel.handleEmailLinkAuth(this, uriString) { success, msg ->
                       try {
                           if (success) {
