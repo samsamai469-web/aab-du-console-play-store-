@@ -412,16 +412,22 @@ jobs:
           echo "[OK] AAB signe et verifie."
 
       # ==========================================
-      # 11. PUBLIER APK ET AAB
+      # 11. PUBLIER APK ET AAB SEPAREMENT
       # ==========================================
 
-      - name: Publier APK et AAB
+      - name: Publier APK
         uses: actions/upload-artifact@v4
         with:
-          name: SamAI-Release-Signed
-          path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
+          name: SamAI-APK-Release
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publier AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: SamAI-AAB-Release
+          path: app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
           retention-days: 14
  
