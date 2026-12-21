@@ -24,8 +24,8 @@ android {
         applicationId = "com.anvil.samai"
         minSdk = 24
         targetSdk = 36
-        versionCode = 57
-        versionName = "1.0.58"
+        versionCode = 59
+        versionName = "1.0.60"
 
         testInstrumentationRunner =
             "androidx.test.runner.AndroidJUnitRunner"
